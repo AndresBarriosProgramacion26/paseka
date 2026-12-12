@@ -30,7 +30,8 @@ pub const EMPTY_ANSWER: &str = "⚠️ The model returned no response after proc
      This can happen with some models — try again or rephrase your question.";
 
 /// What the owner sees instead of the line of a turn that failed with a transient gateway
-/// error (`unavailable`, `overloaded`) after the engine's resends of the step.
+/// error (`unavailable`, `overloaded` other than qb's busy answer) after the engine's resends of
+/// the step.
 pub const TRANSIENT_FAILURE: &str = "⚠️ Не получилось ответить: связь с моделью несколько раз \
      подряд оборвалась. Это временный сбой на стороне провайдера — пришлите сообщение ещё раз \
      через минуту.";
@@ -39,6 +40,9 @@ pub const TRANSIENT_FAILURE: &str = "⚠️ Не получилось ответ
 const GATEWAY_ERROR: &str = "gateway error ";
 /// The classes of a transient gateway error, which the engine resends before it gives up.
 const TRANSIENT_CLASSES: &[&str] = &["unavailable", "overloaded"];
+/// How the message of qb's own busy `overloaded` starts (qb's `GATEWAY_BUSY`), as opposed to a
+/// vendor's overload.
+const GATEWAY_BUSY: &str = "qb gateway busy, not the vendor";
 /// The class of a gateway whose route has no usable login.
 const AUTH_CLASSES: &[&str] = &["auth"];
 
@@ -359,10 +363,19 @@ fn gateway_class(line: &str, classes: &[&str]) -> bool {
     })
 }
 
+/// Whether `line` is qb's own busy answer: `gateway error overloaded: ` and [`GATEWAY_BUSY`].
+fn gateway_busy(line: &str) -> bool {
+    line.split(GATEWAY_ERROR).skip(1).any(|rest| {
+        rest.strip_prefix("overloaded: ")
+            .is_some_and(|message| message.starts_with(GATEWAY_BUSY))
+    })
+}
+
 /// The failed-run branch of the reference's empty-answer normalisation over the turn's line,
-/// with no raw line in the chat: a transient gateway error gives [`TRANSIENT_FAILURE`], the
-/// gateway's `auth` class the auth reply, and a line no other branch takes its provider
-/// category reply; those replies are in `language`.
+/// with no raw line in the chat: qb's busy answer gives the busy-gateway reply, another
+/// transient gateway error [`TRANSIENT_FAILURE`], the gateway's `auth` class the auth reply,
+/// and a line no other branch takes its provider category reply; those replies are in
+/// `language`.
 fn failure_text(error: &str, language: Language) -> &'static str {
     let lower = error.to_lowercase();
     if lower.contains("session storage") {
@@ -375,6 +388,9 @@ fn failure_text(error: &str, language: Language) -> &'static str {
              your conversation history. Your message should already be saved — please send it \
              again in a moment."
         };
+    }
+    if gateway_busy(&lower) {
+        return FailureReply::GatewayBusy.text(language);
     }
     if gateway_class(&lower, TRANSIENT_CLASSES) {
         return TRANSIENT_FAILURE;

@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 
 use fake_gateway::{
     Answer, FakeGateway, InterruptMidWait, Recorder, STREAM_HEAD, SUMMARY_REQUEST, Scratch, call,
-    cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, request, route,
-    route_info, search_step, stop, text, text_block, text_step, thinking, tool_step, turns, usage,
+    cancels, chunk, dead, empty_step, error_event, gateway_error, json_bytes, line, qb_busy,
+    request, route, route_info, search_step, stop, text, text_block, text_step, thinking,
+    tool_step, turns, usage,
 };
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_STEP_RETRIES, Outcome, Sleeper, Template,
@@ -750,6 +751,57 @@ fn overloaded_without_retry_after_is_resent_after_the_backoff() {
     assert_eq!(turns(&fake).len(), 2);
     assert_eq!(run.sleeper.0.len(), 1);
     assert!(is_backoff(run.sleeper.0[0], 1), "{:?}", run.sleeper.0);
+}
+
+#[test]
+fn qb_busy_is_resent_after_the_backoff_not_its_retry_after() {
+    let dir = Scratch::new();
+    let tries = MAX_STEP_RETRIES as usize;
+    let mut script: Vec<Answer> = (0..tries).map(|_| Answer::Reject(503, qb_busy())).collect();
+    script.push(text_step("Fine."));
+    let fake = FakeGateway::start(script);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(
+        out.messages,
+        vec![Message {
+            role: Role::Assistant,
+            content: vec![text_block("Fine.")],
+        }]
+    );
+    assert_eq!(turns(&fake).len(), tries + 1);
+    let waits = &run.sleeper.0;
+    assert_eq!(waits.len(), tries, "{waits:?}");
+    for (attempt, wait) in (1..).zip(waits) {
+        assert!(is_backoff(*wait, attempt), "{waits:?}");
+    }
+}
+
+#[test]
+fn qb_busy_past_the_retry_bound_ends_with_the_busy_error() {
+    let dir = Scratch::new();
+    let tries = MAX_STEP_RETRIES as usize + 1;
+    let mut script: Vec<Answer> = (0..tries).map(|_| Answer::Reject(503, qb_busy())).collect();
+    script.push(text_step("unreachable"));
+    let fake = FakeGateway::start(script);
+    let mut run = Run::new(&dir.0);
+    let out = run.go(&fake);
+
+    match &out.ended {
+        Ended::Gateway(error) => assert_eq!(error, &qb_busy()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        out.ended.to_string(),
+        "gateway error overloaded: qb gateway busy, not the vendor: synthetic turn limit"
+    );
+    assert_eq!(turns(&fake).len(), tries);
+    assert_eq!(run.sleeper.0.len(), tries - 1);
 }
 
 #[test]

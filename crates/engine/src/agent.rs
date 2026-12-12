@@ -39,6 +39,9 @@ pub use dispatch::DEFAULT_CONCURRENT_TOOL_TIMEOUT;
 pub const MAX_STEP_RETRIES: u32 = 3;
 /// First wait before a step is resent after a transient error without `retry_after`.
 const TRANSIENT_BACKOFF_BASE_SECS: f64 = 2.0;
+/// How the message of an `overloaded` error from qb itself starts (qb's `GATEWAY_BUSY`), as
+/// opposed to a vendor's overload.
+const GATEWAY_BUSY: &str = "qb gateway busy, not the vendor";
 /// Most nudges in a row after replies that stopped for tool use without a call.
 const MAX_DROPPED_TOOL_CALL_RETRIES: u32 = 3;
 /// The user message sent after a reply that stopped for tool use without a call.
@@ -1155,16 +1158,19 @@ fn no_progress(before: &[Message], compression: &Compression) -> Option<usize> {
 }
 
 /// The wait before resend `attempt` (from 1) of a step the gateway failed with `error`, or
-/// `None` when the error is not transient. A `retry_after` is waited as given (`overloaded`
-/// always resends after it, as before); `overloaded` without it and `unavailable` (a vendor or
-/// qbd failure, such as a vendor stream that broke after some output) wait as the reference's
-/// `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s doubled per attempt up to
-/// 60 s, plus up to half of that again at random. Only errors qb marks `retryable` are
-/// transient; `quota_exhausted` has its own end, `context_too_long` its compaction,
-/// `bad_request` the thinking-signature resend, and `auth`, `cancelled` and `no_route` never
-/// succeed when sent again.
+/// `None` when the error is not transient. A vendor's `overloaded` with `retry_after` resends
+/// after that wait; qb's own busy `overloaded` ([`gateway_busy`]), `overloaded` without it and
+/// `unavailable` (a vendor or qbd failure, such as a vendor stream that broke after some output)
+/// wait as the reference's `jittered_backoff` with `base_delay=2.0`, `max_delay=60.0`: 2 s
+/// doubled per attempt up to 60 s, plus up to half of that again at random. Only errors qb
+/// marks `retryable` are transient; `quota_exhausted` has its own end, `context_too_long` its
+/// compaction, `bad_request` the thinking-signature resend, and `auth`, `cancelled` and
+/// `no_route` never succeed when sent again.
 fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
-    let retry_after = error.retry_after.map(Duration::from_secs);
+    let retry_after = error
+        .retry_after
+        .filter(|_| !gateway_busy(error))
+        .map(Duration::from_secs);
     match error.class {
         ErrorClass::Overloaded if retry_after.is_some() => retry_after,
         ErrorClass::Overloaded | ErrorClass::Unavailable if error.retryable => Some(
@@ -1173,6 +1179,17 @@ fn transient_wait(error: &GatewayError, attempt: u32) -> Option<Duration> {
         ),
         _ => None,
     }
+}
+
+/// Whether `error` is qb refusing a turn because the gateway itself is busy: an `overloaded`
+/// whose message starts with [`GATEWAY_BUSY`]. Its `retry_after` of 1 s is too short to outlast
+/// the turns that keep qb busy.
+fn gateway_busy(error: &GatewayError) -> bool {
+    error.class == ErrorClass::Overloaded
+        && error
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(GATEWAY_BUSY))
 }
 
 /// Whether `error` is the vendor refusing the signature of a thinking block the request
