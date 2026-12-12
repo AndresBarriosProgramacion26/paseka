@@ -38,7 +38,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -57,8 +57,12 @@ library and reads `inbox` and `inbox_library`; `paseka` is the C1 client of the 
 Only the selected adapter's keys are required. `[reminders]` is required: `tg_binary` and `tg_config` have no default,
 its timings do (Reminders, below). `[watchdog]` is optional and checked at load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
-a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge). `HIVE_DB` overrides `db`. The live config and texts
-are the deployment's and are never in the tree; `config.example.toml` lists every key.
+a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge).
+`[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
+of the systemd launcher quiet that long gets one `head_quiet` event, and one still quiet that long after it is stopped
+as crashed (`hive/RESULTS_AND_GATES.md`). `[timeouts]` stops no head: it is the expected length of a head run of each
+step, which `hive.py observe` reads for its `stuck` anomaly and a watch lease must exceed. `HIVE_DB` overrides `db`.
+The live config and texts are the deployment's and are never in the tree; `config.example.toml` lists every key.
 
 ## Via: a card's own access path of its heads (ADR-0157)
 

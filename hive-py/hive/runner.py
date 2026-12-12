@@ -2,8 +2,8 @@
 
 `python3 -m hive.runner --db DB --run-id N [--config PATH]` reads <run_dir>/job.json, takes the run
 with a compare-and-swap starting->running (a duplicate launcher loses and exits),
-heartbeats into the runs row, enforces the timeout on the whole process group and
-records exit/tokens/report, with outcome `tag_refused` for a tagged head's launcher refusal. After a worker head of
+heartbeats into the runs row, enforces a script's timeout on the whole process group (a head has none: it ends on its
+own or by a stop) and records exit/tokens/report, with outcome `tag_refused` for a tagged head's launcher refusal. After a worker head of
 a card without a panel exits on its own, the runner stays the main process of its systemd unit until the processes the
 head left in the unit's cgroup end.
 A report file left in the workspace by an earlier run is moved into
@@ -166,14 +166,18 @@ def main(argv=None):
                         proc.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(proc.pid, signal.SIGTERM)
-                        proc.wait(timeout=10)
+                        try:
+                            proc.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                            proc.wait()
                 else:
                     try:
                         proc.stdin.write(job['prompt'].encode())
                         proc.stdin.close()
                     except BrokenPipeError:
                         pass
-                    code = proc.wait(timeout=job['timeout'])
+                    code = proc.wait(timeout=job['timeout'] if is_script else None)
                 if stopping.is_set():
                     err = 'stopped by SIGTERM'
             except subprocess.TimeoutExpired:

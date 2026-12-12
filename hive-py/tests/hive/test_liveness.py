@@ -222,34 +222,27 @@ def test_gone_process_without_a_result_starts_a_round_with_the_break_context(wor
     assert 'Last lines of its last message:\nlast words' in prompt
 
 
-@pytest.mark.parametrize('second', ['gone', 'timeout'])
-def test_second_round_in_a_row_without_a_result_is_stuck_with_one_secretary_event(world, second):
+def test_second_round_in_a_row_without_a_result_is_stuck_with_one_secretary_event(world):
     cfg, conn, d, now = world
     cfg['max_rounds'] = 100
-    killed = []
-    d.kill = lambda r: killed.append(r['id'])
     cid = mk(conn, '[ok] head keeps dying')
     d.tick()
     first = claim(conn, d, cid, log_lines=3)
     gone(d, first)
     d.tick()
     run = claim(conn, d, cid, log_lines=3)
-    if second == 'gone':
-        gone(d, run)
-    else:
-        now[0] += cfg['timeouts'][1] + 121
+    gone(d, run)
     d.tick()
     d.tick()
     card = api.get(conn, cid)
     assert (card['state'], card['wait_reason']) == ('blocked', 'stuck')
-    assert killed == ([run['id']] if second == 'timeout' else [])
     assert len(card['runs']) == 2 and len([e for e in card['events'] if e['kind'] == 'retry']) == 1
     [row] = conn.execute('SELECT * FROM outbox WHERE card_id=?', (cid,)).fetchall()
     assert row['kind'] == 'task_blocked' and row['published_at'] is not None
     packet = d.adapter().inbox.packets[row['event_id']]
     assert violations(packet, C1, C1) == []
     payload = json.loads(packet['payload'])
-    reason = 'crashed: process gone without a result' if second == 'gone' else f"timeout: running {cfg['timeouts'][1] + 121}s > {cfg['timeouts'][1]}s"
+    reason = 'crashed: process gone without a result'
     assert payload['state'] == 'blocked'
     assert payload['reason'] == (f"stuck: 2 rounds in a row ended without a result (runs {first['id']}, {run['id']}); "
                                  f'last: worker {reason}')
@@ -441,36 +434,20 @@ def test_cancel_of_a_card_waiting_on_leftovers_stops_its_unit(world):
     assert stopped == [run['unit']] and api.get(conn, cid)['state'] == 'cancelled'
 
 
-@pytest.mark.parametrize('stop', ['reaper', 'runner'])
-def test_two_timeouts_in_a_row_are_stuck_whatever_the_runner_recorded(world, stop):
+def test_two_runner_timeouts_in_a_row_are_stuck(world):
     cfg, conn, d, now = world
     cfg['max_rounds'] = 100
-    stopped = []
-
-    def sigterm_record(r):
-        """The runner catches the stop's SIGTERM and records an exit with a report before its unit ends."""
-        stopped.append(r['id'])
-        exited_with_report(conn, r)
-        conn.execute("UPDATE runs SET error='stopped by SIGTERM' WHERE id=?", (r['id'],))
-        gone(d, r)
-    d.kill = sigterm_record
     cid = mk(conn, '[ok] head hangs every round')
     d.tick()
-    runs = []
     for _ in range(2):
         run = claim(conn, d, cid)
-        runs.append(run['id'])
-        if stop == 'reaper':
-            now[0] += cfg['timeouts'][1] + 121
-        else:
-            conn.execute("""UPDATE runs SET status='timeout', ended_at=?, outcome='timeout', error=? WHERE id=?""",
-                         (now[0], f"timeout after {cfg['timeouts'][1]}s", run['id']))
-            gone(d, run)
+        conn.execute("""UPDATE runs SET status='timeout', ended_at=?, outcome='timeout', error=? WHERE id=?""",
+                     (now[0], f"timeout after {cfg['timeouts'][1]}s", run['id']))
+        gone(d, run)
         d.tick()
     card = api.get(conn, cid)
     assert (card['state'], card['wait_reason']) == ('blocked', 'stuck')
     assert [r['status'] for r in card['runs']] == ['timeout', 'timeout']
-    assert stopped == (runs if stop == 'reaper' else [])
     assert len([e for e in card['events'] if e['kind'] == 'retry']) == 1
 
 

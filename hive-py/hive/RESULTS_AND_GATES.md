@@ -130,11 +130,25 @@ runner's pid (popen). The board shows a `running` or `review` card in progress o
 such a run lives, and a `check` card only while its gate job runs.
 A run whose process is gone before its runner wrote the exit record
 and report has no result; the reaper ends it at once (a `starting` run after
-`spawn_grace_s`). A run `heartbeat_stale_s` (at least 120 s) past its step timeout is
-killed and ended as a `timeout` without a result, even when its runner caught the stop and
-recorded an exit; a head the runner itself stopped at the step timeout (status `timeout`)
-has no result either. Such a head run fails its round through the normal retry path, and
-the next worker's feedback is the break context: the reason, the run id and the last 20
+`spawn_grace_s`). A head run has no timeout: neither the reaper nor the runner ends a head
+because its step's `[timeouts]` passed. A dead head is stopped instead (`hive/head_liveness.py`,
+`Dispatcher.stop_quiet_heads`): at most once a minute the dispatcher samples every running head
+run with a unit (a worker, reviewer or panel run of a vendor head) through `inspect.Probe`: the
+size of its `head.log` and the summed CPU time (utime+stime of `/proc/<pid>/stat`) and I/O byte
+counts (`/proc/<pid>/io`) of its unit's processes but the runner. Any change is activity, and the
+last sample and activity time are kept per run in `meta` (`head_activity:<run>`). With no activity
+for `[head_liveness] quiet_s` (default 1200, 0 = off) the card gets one `head_quiet` event (run,
+round, role, how long it was quiet, whether the run has a live channel, a text), which the runner
+hands to a live head as a wait nudge (`LIVE_STEER.md`); activity after it starts the count again.
+With still no activity `quiet_s` after that event the unit is stopped with
+`systemctl --user stop --no-block` and the run ends `crashed` with an error naming the inactivity,
+even when its runner caught the stop and recorded an exit; a stop that cannot be queued is a
+`head_quiet_stop_failed` event and is tried at the next check. A head of the popen launcher has
+no unit and ends only when its process is gone. A script run `heartbeat_stale_s` (at least
+120 s) past its `script_timeout` is killed and ended as a `timeout` without a result, even when
+its runner caught the stop and recorded an exit; a script the runner itself stopped at its
+`script_timeout` (status `timeout`) has no result either. Such a run fails its round through
+the normal retry path, and the next worker's feedback is the break context: the reason, the run id and the last 20
 lines (at most 2000 characters each) of its `head.log` and of its last message. The second
 such round in a row, with no round that produced a result between them, blocks the card
 with `wait_reason` `stuck` instead, and its one `task_blocked` event carries `stuck`: the
@@ -143,8 +157,8 @@ two runs with their reasons. `hive.py cancel CARD` takes a card out of `stuck`.
 A worker head of a card without a panel that exits on its own may leave processes running,
 for example a long build. Its runner stays the main process of the run's unit until the
 unit's cgroup holds only the runner, so systemd, which kills the cgroup only when the main
-process exits or the unit is stopped, leaves them running, and no step timeout applies to
-them. Only a head that handed its work to such a process waits on it: by the workspace rule
+process exits or the unit is stopped, leaves them running, and no timeout or quiet stop applies
+to them. Only a head that handed its work to such a process waits on it: by the workspace rule
 for a long step, its report has no `RESULT:` first line (case, leading markdown marks and a BOM
 aside), or one whose status right after `RESULT:` is a placeholder (`RESULT: running in the
 background`); a finished line that names a process further on (`RESULT: done — the browser is
