@@ -17,7 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from hive import api, liveness, store, heads, dispatcher  # noqa: E402
-from fake_head import CREDIT_400, POISONED, WORK_401, head_stream  # noqa: E402
+from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, STEER, WORK_401, head_stream  # noqa: E402
 
 REAL_SCHEDULE_GATE = dispatcher.Dispatcher.schedule_gate
 
@@ -2688,6 +2688,57 @@ def test_report_without_clarification_retries_with_it(env):
         {'run': r2['id'], 'round': 2, 'fresh_report': True, 'missing': [], 'acknowledged': [sid]}]
     assert 'REPORT.md did not quote these owner clarifications' in r2['prompt'] and 'From owner:\nround the totals' in r2['prompt']
     assert json.loads(c['outbox'][0]['payload'])['steers'] == [{'id': sid, 'by': 'owner', 'delivery': 'acknowledged', 'run': r2['id']}]
+
+
+@pytest.mark.parametrize('report, quoted', list(QUOTE_REPORTS.values()), ids=list(QUOTE_REPORTS))
+def test_a_quote_counts_through_blockquote_wrapping_and_indentation_only(report, quoted):
+    assert api.quotes(report, STEER) is quoted
+
+
+def test_a_blockquoted_steer_is_acknowledged_and_the_card_reaches_its_gate(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [blockquote] quotes as markdown')
+    api.steer(conn, cid, STEER, actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    c = api.get(conn, cid)
+    assert f"> {STEER.splitlines()[0]}" in workers(c)[0]['report'] and STEER not in workers(c)[0]['report']
+    assert [g['round'] for g in c['gates']] == [1]
+    assert deliveries(conn, cid) == [('acknowledged', workers(c)[0]['id'])]
+
+
+def test_a_report_missing_the_same_steers_twice_loop_stops(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] [noquote-r2] [noquote-r3] never quotes')
+    sid = api.steer(conn, cid, STEER, actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'blocked'
+    c = api.get(conn, cid)
+    assert len(workers(c)) == 2 and len(events_of(conn, cid, 'retry')) == 1
+    assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[sid], [sid]]
+    reason = f'two consecutive worker reports do not quote clarification(s) [{sid}]'
+    assert [e['data'] for e in events_of(conn, cid, 'loop_stopped')] == [{'round': 2, 'reason': reason}]
+    assert c['block_reason'] == reason
+
+
+def test_a_new_steer_between_two_misses_resets_the_loop_stop(env):
+    cfg, conn, d = env
+    cfg['max_rounds'] = 1000000
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] [noquote-r2] misses twice around a new steer')
+    first = api.steer(conn, cid, STEER, actor='owner')
+    d.advance()
+    d.launch()
+    d.advance()
+    d.launch()
+    second = api.steer(conn, cid, 'Add a grand total.', actor='owner')
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    c = api.get(conn, cid)
+    assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[first], [first], []]
+    assert not events_of(conn, cid, 'loop_stopped') and len(workers(c)) == 3
+    assert claimed_steers(conn, cid) == [[first], [first], [first, second]]
 
 
 def test_handoff_head_without_report_blocks_visibly(env, live):

@@ -6,7 +6,7 @@ Behaviour is chosen by tokens in the card title: [ok] [never] [round2] [crash] [
 A worker whose cwd has a `hold-r<round>` FIFO writes work-r<round>.txt, writes its round into the
 `ready-r<round>` FIFO and blocks until a byte is written to `hold-r<round>`. The report lists the work-*
 files it found and copies the prompt's owner clarifications verbatim, except in a round named by
-[noquote-r<round>]; [noreport-r<round>] writes no REPORT.md in that round; [placeholder-r<round>] opens that
+[noquote-r<round>], as a `> ` blockquote with [blockquote]; [noreport-r<round>] writes no REPORT.md in that round; [placeholder-r<round>] opens that
 round's report with an unfinished-placeholder RESULT line. A first worker call with [poisoned] or [errorend], and
 the first two with [poisoned-twice], read `401 Unauthorized` in a tool result, then end on a 400 invalid-request
 error or an unclassified error and exit 1;
@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
 
 
@@ -34,6 +35,26 @@ UNCLASSIFIED = 'the turn ended on an unexpected tool state'
 # A billing refusal the vendor sends as an invalid request.
 CREDIT_400 = ('API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
               '"message":"Your credit balance is too low to access the API."}}')
+
+# A multi-paragraph owner clarification and reports that quote it, or fail to, with the expected `api.quotes` answer.
+STEER = 'Keep the totals in euros.\nRound each one to cents.\n\nList the regions\nalphabetically, north first.'
+
+
+def blockquote(text):
+    return '\n'.join(('> ' + line).rstrip() for line in text.splitlines())
+
+
+QUOTE_REPORTS = {
+    'exact': (f'round 1 done\n{STEER}\napplied', True),
+    'blockquote': (f'round 1 done\n{blockquote(STEER)}\n\napplied', True),
+    'nested blockquote': (f'round 1 done\n{blockquote(blockquote(STEER))}\napplied', True),
+    'rewrapped': (f"round 1 done\n{textwrap.fill(' '.join(STEER.split()), 20)}\napplied", True),
+    'indented': (f"round 1 done\n{textwrap.indent(STEER, '    ')}\napplied", True),
+    'missing a word': (f"round 1 done\n{STEER.replace(' each', '')}\napplied", False),
+    'paraphrase': ('round 1 done\nTotals are in euro, rounded to cents; regions sorted from the north.', False),
+    'empty': ('', False),
+    'absent': (None, False),
+}
 
 
 def head_stream(vendor, work_output, end_error, live=False):
@@ -129,6 +150,8 @@ def main():
         found = sorted(n for n in os.listdir('.') if n.startswith('work-'))
         quote = '## Owner clarifications' in prompt and f'[noquote-r{rnd}]' not in title
         clarified = prompt[prompt.index('## Owner clarifications'):] if quote else ''
+        if '[blockquote]' in title:
+            clarified = blockquote(clarified)
         if f'[noreport-r{rnd}]' not in title:
             report_file = re.search(r'When done, write (\S+) here', prompt).group(1)
             members = re.findall(r'^### Member (\S+)', prompt, re.MULTILINE)

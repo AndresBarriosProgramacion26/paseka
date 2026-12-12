@@ -911,9 +911,19 @@ def steer_event(conn, card_id, text, actor):
     return conn.execute('SELECT last_insert_rowid()').fetchone()[0]
 
 
+QUOTE_MARKERS_RE = re.compile(r'^\s*(?:>\s*)*')
+
+
+def quote_form(text):
+    """`text` without each line's leading whitespace and blockquote markers, every whitespace run one space."""
+    return ' '.join(' '.join(QUOTE_MARKERS_RE.sub('', line) for line in text.splitlines()).split())
+
+
 def quotes(report, text):
-    """A head acknowledges a steer by quoting its text verbatim in its report."""
-    return text.strip() in (report or '')
+    """A head acknowledges a steer by quoting its text in its report; blockquote markers, indentation and line
+    wrapping do not count, any other difference does. An empty or absent report quotes nothing."""
+    form = quote_form(report or '')
+    return bool(form) and quote_form(text) in form
 
 
 def fresh_report(conn, run_id):
@@ -930,7 +940,7 @@ def steer_deliveries(conn, card_id):
     into the live head CLI's input queue; the head reads it when its tool call returns), delivered-live
     (vendor acknowledged input), stopping (fallback stop), restarted (new head's prompt), handed_off
     (in an active worker's initial prompt), acknowledged (a worker report quotes
-    it verbatim in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
+    it (`quotes`) in a report it wrote itself), unacknowledged (the last worker that had it ended without quoting it) or undelivered
     (the card closed before any worker got it). `method` retains delivered-live/restarted after the
     report acknowledges it; `reason` explains a fallback. A `turn` card's run takes its
     steers through the engine client: queued-live once the engine accepted one, and that run got it once it ended."""
