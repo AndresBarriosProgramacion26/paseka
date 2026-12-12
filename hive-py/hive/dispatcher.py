@@ -535,6 +535,9 @@ class Dispatcher:
                         'run': r['id'], 'steers': unseen, 'reason': live_error})
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
+                if r['provider_failure'] == heads.SESSION_POISONED:
+                    self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r), backoff=False)
+                    return 1
                 if r['provider_failure']:
                     self.record_provider_failure(r, c['via'])
                 elif r['status'] == 'exited' and r['exit_code'] == 0:
@@ -562,7 +565,7 @@ class Dispatcher:
                                 store.meta_set(self.conn, 'provider_outage_episode', episode)
                                 self.queue_provider_episode(c['id'], episode, 'outage', vendors)
                         return 1
-                    self.fail(c, f"worker provider {r['provider_failure']}", backoff=False)
+                    self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r), backoff=False)
                     return 1
                 if r['status'] == 'exited' and r['exit_code'] == 0:
                     if self.repeated_report(c, r):
@@ -577,6 +580,8 @@ class Dispatcher:
                     return 1
                 if self.no_result(c, r):
                     self.fail_broken(c, r)
+                elif self.ended_on_error(r):
+                    self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}", feedback=self.break_context(r))
                 else:
                     self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}")
                 return 1
@@ -644,7 +649,10 @@ class Dispatcher:
 
     def record_provider_failure(self, r, via=None):
         """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
-        only that vendor's via path (heads.cooldown_key), never the vendor's own heads."""
+        only that vendor's via path (heads.cooldown_key), never the vendor's own heads. A poisoned session cools
+        down nothing: its transcript failed, not the vendor."""
+        if r['provider_failure'] == heads.SESSION_POISONED:
+            return
         key = heads.cooldown_key(r['vendor'], via)
         prior, _ = store.meta_get(self.conn, key)
         failures = (prior['failures'] if prior else 0) + 1
@@ -1220,11 +1228,25 @@ class Dispatcher:
                     wait_reason=api.WAIT_STUCK)
 
     @staticmethod
-    def head_output(r):
-        """(head.log text, last message) of a head run."""
+    def head_log(r):
+        """The head.log text of a head run, empty when it wrote none."""
         log = Path(r['run_dir']) / 'head.log'
-        text = log.read_text(errors='replace') if log.is_file() else ''
+        return log.read_text(errors='replace') if log.is_file() else ''
+
+    def head_output(self, r):
+        """(head.log text, last message) of a head run."""
+        text = self.head_log(r)
         return text, heads.parse_usage(r['vendor'], text, r['run_dir'])[3] or ''
+
+    def ended_on_error(self, r):
+        """The head run ended on a vendor error: a provider failure, or a non-zero exit after an error terminal
+        event of its stream (heads.terminal_event)."""
+        if r['provider_failure']:
+            return True
+        if r['status'] != 'exited' or r['exit_code'] == 0:
+            return False
+        terminal = heads.terminal_event(r['vendor'], self.head_log(r))
+        return terminal is not None and terminal[0]
 
     @staticmethod
     def tail_section(name, body):
@@ -1236,7 +1258,8 @@ class Dispatcher:
         """What the next worker learns of a run that ended without a result: reason, run id and the bounded last
         lines of its head.log and of its last message."""
         text, message = self.head_output(r)
-        return '\n'.join([f"Run {r['id']} ({r['role']}) ended without a result: {r['error']}."]
+        why = r['error'] or (f"provider failure {r['provider_failure']}" if r['provider_failure'] else r['outcome'])
+        return '\n'.join([f"Run {r['id']} ({r['role']}) ended without a result: {why}."]
                          + self.tail_section('head.log', text) + self.tail_section('last message', message))
 
     def wait_for_processes(self, c, r, found=None):
@@ -1323,12 +1346,13 @@ class Dispatcher:
     def settle_leftovers(self, c, r):
         """Inside a tx. A worker head that exited and left processes in its unit: one that handed its work to them
         (handed_off) and exited non-zero waits on them (wait_for_processes, True); one that exited 0 goes on to its
-        gate, which decides; one that wrote its result gets its unit stopped, which ends them (a browser, MCP servers,
-        tool daemons), and goes on. False when the card goes on."""
+        gate, which decides; one that wrote its result or ended on a vendor error (ended_on_error), whatever its
+        report says, gets its unit stopped, which ends them (a browser, MCP servers, tool daemons), and goes on.
+        False when the card goes on."""
         found = liveness.leftovers(r, self.cgroup_root, self.proc_root)
         if not found:
             return False
-        if self.handed_off(r):
+        if self.handed_off(r) and not self.ended_on_error(r):
             return r['exit_code'] != 0 and self.wait_for_processes(c, r)
         self.record_stop(c, r, found, self.stop_unit(r))
         return False

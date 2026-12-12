@@ -17,6 +17,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from hive import api, liveness, store, heads, dispatcher  # noqa: E402
+from fake_head import POISONED, WORK_401, head_stream  # noqa: E402
 
 REAL_SCHEDULE_GATE = dispatcher.Dispatcher.schedule_gate
 
@@ -495,6 +496,41 @@ def test_provider_failure_uses_other_vendor_in_same_round(env):
     assert [e['data']['run'] for e in c['events'] if e['kind'] == 'provider_failover'] == [first['id']]
     allowed, why = heads.allowed_vendors(conn, cfg, 1, {}, d.clock(), tag=None)
     assert allowed == [second['vendor']] and 'cooldown' in why[first['vendor']]
+
+
+@pytest.mark.parametrize('vendor,live', [('claude', False), ('codex', False), ('codex', True)])
+def test_a_terminal_400_is_a_poisoned_session_whatever_401_the_heads_work_printed(vendor, live):
+    log = '\n'.join(head_stream(vendor, WORK_401, POISONED[vendor], live))
+    assert heads.provider_failure(vendor, 'exited', 1, log, 3) == 'session_poisoned'
+
+
+@pytest.mark.parametrize('vendor', ['claude', 'codex'])
+def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_stream(vendor):
+    work = head_stream(vendor, WORK_401, None)[:-1]
+    assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work), 3) is None
+    assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work + ['HTTP 429: too many requests']), 3) == 'http_429'
+
+
+def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env):
+    cfg, conn, d = env
+    cfg['retry_backoff'] = {'base_s': 600, 'max_s': 3600}
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [poisoned] transcript breaks')
+    d.tick()
+    c = api.get(conn, cid)
+    [first] = workers(c)
+    assert (first['provider_failure'], first['exit_code']) == ('session_poisoned', 1)
+    assert (c['state'], c['round'], c['retry_at']) == ('queued', 1, None)
+    assert conn.execute("SELECT key FROM meta WHERE key LIKE 'provider_cooldown:%'").fetchall() == []
+    assert [e['data'] for e in c['events'] if e['kind'] == 'retry'] == [
+        {'round': 1, 'reason': 'worker provider session_poisoned'}]
+    assert not {'provider_failover', 'provider_outage_wait', 'assignee_provider_wait'} & set(kinds(conn, cid))
+    assert c['feedback'].startswith(
+        f"Run {first['id']} (worker) ended without a result: provider failure session_poisoned.\n")
+    assert 'invalid_request_error' in c['feedback']
+    assert tick_until_terminal(d, conn, cid) == 'done'
+    second = workers(api.get(conn, cid))[1]
+    assert second['round'] == 2 and c['feedback'] in second['prompt']
 
 
 def test_provider_outage_waits_and_recovers_in_same_round(env):

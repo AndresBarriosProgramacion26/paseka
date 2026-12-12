@@ -198,8 +198,7 @@ def main(argv=None):
         refusal = (heads.tag_refusal(proc.returncode, text, job['env'][heads.TAG_ENV])
                    if status == 'exited' and not is_script and heads.TAG_ENV in job['env'] and not stopping.is_set()
                    else None)
-        provider_failure = (heads.provider_failure(status, code, text, tout, stopping.is_set(),
-                                                   bool(detail and detail.get('is_error')))
+        provider_failure = (heads.provider_failure(job['vendor'], status, code, text, tout, stopping.is_set())
                             if job['role'] == 'worker' and not is_script and refusal is None else None)
         if is_script:
             source, report = 'stdout', text

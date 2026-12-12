@@ -209,9 +209,29 @@ The secretary reaches the verbs through `paseka-hive-mcp`'s `hive_reminder` and 
 `reminder` (ADR-0101). The kinds `reminder_due`, `reminder_fallback` and `watchdog_alert` need the `paseka` delivery
 adapter: the `drop` adapter's older inbox library refuses them, and then only the fallback reaches the owner.
 
+## Provider failures
+
+The runner gives a worker head run that did not end well its class in `runs.provider_failure`
+(`heads.provider_failure`). The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
+Claude head's last `result`; a codex head's last `turn/completed` or final `error` notification (app-server), else
+its last `turn.completed`, `turn.failed` or `error` (exec). The text of an error event is matched against
+`heads.PROVIDER_FAILURES` in order: `http_429`, `usage_limit`, `http_401` (`heads.HTTP_401`), `http_5xx`, `network`,
+`session_poisoned` (a 400 invalid-request error: the vendor refuses the transcript, which cannot go on). Text of the
+head's own work (assistant messages, tool calls and results) never decides: only a log without a terminal event is
+matched, and then only its lines that are no stream event. A run no pattern matches is `before_first_token` when it
+wrote no output token; the reaper gives that class to a head that was gone before it wrote a log line.
+
+`session_poisoned` fails the round at once (`Dispatcher.fail` without backoff, one retry) with the run's break
+context as the next worker's feedback, and the next head is a new session: the hive passes no resume flag. It opens
+no cooldown, fails over to no vendor and waits on no outage. Every other class opens the vendor's cooldown
+(Cooldowns, below), then requeues an assignee card that waits on its executor (`assignee_provider_wait`), else fails
+over once to the other vendor in the same round (`provider_failover`), else waits while every vendor of the step
+cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes
+such a head left running: `hive/RESULTS_AND_GATES.md`.
+
 ## Cooldowns
 
-A vendor's provider failures open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
+A vendor's provider failures but `session_poisoned` open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
 `[provider_cooldown] base_s` doubling up to `max_s`; a run of the vendor that exits 0 deletes it), and an external
 executor's refused login `executor_cooldown:<name>` (`Dispatcher.start_cooldown`, its `cooldown_s`). While one is
 active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `admit_external` holds the executor's

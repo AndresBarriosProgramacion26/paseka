@@ -640,4 +640,4 @@ def test_a_codex_401_quotes_its_log_line():
 
 @pytest.mark.parametrize('line', [AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}'])
 def test_a_refused_login_is_classified_http_401(line):
-    assert heads.provider_failure('exited', 1, line, 0, is_error=True) == 'http_401'
+    assert heads.provider_failure('claude', 'exited', 1, line, 0) == 'http_401'
