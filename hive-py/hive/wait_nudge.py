@@ -1,22 +1,20 @@
 """A nudge to a head that has waited on one command for long: the dispatcher's insurance against a head stuck in a
-wait (a loop that never ends, a command that hung), whatever the command is.
-
-The dispatcher reads the processes of every running worker's unit (`inspect.unit_view`: the cgroup and /proc, no
-other lookup) and takes the command the head runs longest, as `hive.py inspect` shows it under `waiting_on`. When that
-command has run `interval_s` or longer, it journals a `wait_nudge` event on the card; the runner hands the event's
-text to the head over its live input channel and journals `wait_nudge_live` when the vendor acknowledges it. The
-nudge repeats every `interval_s` while the same command (same pid and command line) runs; another command starts the
-count again. It never stops, restarts or fails a head, and a head need not quote it in its report: the head decides.
-A run without a live input channel gets the journal event only. `interval_s = 0` turns the nudge off."""
+wait (a loop that never ends, a command that hung), whatever the command is. It never stops, restarts or fails a head.
+The behaviour is described in LIVE_STEER.md, Wait nudge."""
 import json
 
-from . import inspect, store
+from . import head_liveness, inspect, store
 
 DEFAULT_TEXT = ('You have been waiting for a command for {minutes} minutes: {command}\n'
+                '{silence}'
                 'Are you sure it has not hung and all is well? Check its state and its result; stop it if needed '
                 'and go on with the card.')
 DEFAULTS = {'interval_s': 1200, 'text': DEFAULT_TEXT}
-PLACEHOLDERS = {'minutes': 0, 'command': ''}
+PLACEHOLDERS = {'minutes': 0, 'command': '', 'silence': ''}
+# None: the hive keeps no activity record of the command (a turn, or [head_liveness] off).
+SILENCE = {True: 'In the last {minutes} minutes it was silent: it used no CPU time and your log did not grow.\n',
+           False: 'In the last {minutes} minutes it was not silent: it used CPU time or your log grew.\n',
+           None: ''}
 COMMAND_CHARS = 300   # the command line in a nudge, redacted by the probe
 CHECK_S = 60          # the dispatcher probes the heads' processes at most this often
 HELPER_S = 30         # a child started this close to its head process is the vendor CLI's own helper
@@ -33,7 +31,7 @@ ACTIVE_TURNS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
 
 def config(cfg):
     """The [head_wait_nudge] section with its defaults; refuses a negative or non-numeric interval and a text that is
-    blank or names a placeholder other than {minutes} and {command}."""
+    blank or names a placeholder other than {minutes}, {command} and {silence}."""
     section = {**DEFAULTS, **cfg.get('head_wait_nudge', {})}
     interval = section['interval_s']
     if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval < 0:
@@ -44,25 +42,41 @@ def config(cfg):
     try:
         text.format(**PLACEHOLDERS)
     except (KeyError, IndexError, ValueError) as e:
-        raise ValueError(f'config: head_wait_nudge.text may name only {{minutes}} and {{command}}: {e!r}') from e
+        raise ValueError(f'config: head_wait_nudge.text may name only {{minutes}}, {{command}} and {{silence}}: '
+                         f'{e!r}') from e
     return section
 
 
 def longest(probe, run):
-    """{pid, cmdline, age_s} of the command the run's head runs longest, None when it runs none. A child the vendor
-    CLI started with itself (within HELPER_S of the head process: a local tool server of its session) is no command
-    the head waits on."""
+    """{pid, cmdline, age_s, cpu} of the command the run's head runs longest, `cpu` the CPU ticks of its live process
+    tree; None when it runs none. Neither the runner nor a child the vendor CLI started with itself (within HELPER_S of
+    the head process: a local tool server of its session) is a command the head waits on."""
     view, procs = inspect.unit_view(probe, run['unit'], run['pid'])
     by_pid = {p['pid']: p for p in procs}
 
     def own_helper(c):
         head = by_pid.get(by_pid[c['pid']]['ppid']) if c['pid'] in by_pid else None
         return head is not None and head['age_s'] is not None and head['age_s'] - c['age_s'] < HELPER_S
-    cmds = [c for c in view['commands'] if c['age_s'] is not None and not own_helper(c)]
+    cmds = [c for c in view['commands'] if c['age_s'] is not None and c['pid'] != run['pid'] and not own_helper(c)]
     if not cmds:
         return None
     c = max(cmds, key=lambda c: c['age_s'])
-    return {'pid': c['pid'], 'cmdline': inspect.cut(c['cmdline'], COMMAND_CHARS), 'age_s': c['age_s']}
+    return {'pid': c['pid'], 'cmdline': inspect.cut(c['cmdline'], COMMAND_CHARS), 'age_s': c['age_s'],
+            'cpu': tree_cpu(probe, by_pid, c['pid'])}
+
+
+def tree_cpu(probe, by_pid, root):
+    """CPU ticks of process `root` and its live descendants among `by_pid`."""
+    def under(pid):
+        for _ in range(32):
+            if pid == root:
+                return True
+            if pid not in by_pid:
+                return False
+            pid = by_pid[pid]['ppid']
+        return False
+    used = (probe.usage(pid) for pid in by_pid if under(pid))
+    return sum(u[0] for u in used if u is not None)
 
 
 def last(conn, run_id, card_id):
@@ -83,10 +97,12 @@ def nudge(conn, section, run, command, now, live):
     if same and now - at < interval:
         return None
     minutes = int(command['age_s'] // 60)
+    silent = head_liveness.silent(conn, run['id'], command, now - interval)
+    silence = SILENCE[silent].format(minutes=int(interval // 60))
     data = {'run': run['id'], 'round': run['round'], 'pid': command['pid'], 'command': command['cmdline'],
             'waited_s': round(command['age_s'], 1), 'count': prior['count'] + 1 if same else 1,
-            'live': live,
-            'text': section['text'].format(minutes=minutes, command=command['cmdline'])}
+            'live': live, 'silent': silent,
+            'text': section['text'].format(minutes=minutes, command=command['cmdline'], silence=silence)}
     store.event(conn, run['card_id'], 'wait_nudge', data, at=now)
     return dict(data, id=conn.execute('SELECT last_insert_rowid()').fetchone()[0])
 

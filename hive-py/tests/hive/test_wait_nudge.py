@@ -152,6 +152,34 @@ def test_a_helper_the_vendor_cli_started_with_itself_is_no_wait(env, tmp_path):
     assert d.nudge_waits() == 0
 
 
+@pytest.mark.parametrize('activity', [None, 'cpu', 'log'])
+def test_the_nudge_says_whether_the_command_was_silent_in_the_last_interval(env, tmp_path, activity):
+    cfg, conn, d, clock, cid, rid = setup(env, tmp_path, age=0, argv=('make', 'test'))
+    up = UPTIME
+    for minute in range(1, 21):                       # the activity check and the nudge each minute
+        proc(tmp_path, 502, 501, ['make', 'test'], 0, cpu=minute * 50 if activity == 'cpu' else 0)
+        if activity == 'log':
+            with (tmp_path / 'run' / 'head.log').open('a') as f:
+                f.write(f'line {minute}\n')
+        up = later(d, clock, tmp_path, 60, up)
+        d.stop_quiet_heads()
+        d.nudge_waits()
+    [n] = nudges(conn, cid)
+    assert (n['count'], n['silent']) == (1, activity is None)
+    said = 'it was silent: it used no CPU time and your log did not grow' if activity is None else \
+        'it was not silent: it used CPU time or your log grew'
+    assert f'In the last 20 minutes {said}.' in n['text']
+
+
+def test_a_custom_text_without_the_silence_placeholder_and_a_command_without_a_record(env, tmp_path):
+    cfg, conn, d, clock, cid, rid = setup(env, tmp_path, age=1300)
+    cfg['head_wait_nudge'] = wait_nudge.config({'head_wait_nudge': {'text': 'Waiting {minutes} min on {command}?'}})
+    assert d.nudge_waits() == 1                       # no activity check has seen the command yet
+    [n] = nudges(conn, cid)
+    assert n['silent'] is None
+    assert n['text'] == f"Waiting 21 min on {n['command']}?"
+
+
 def test_config_defaults_and_refusals(env):
     cfg, _, _ = env
     assert wait_nudge.config({}) == wait_nudge.DEFAULTS
