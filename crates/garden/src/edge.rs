@@ -487,9 +487,10 @@ impl<'a> Edge<'a> {
     }
 
     /// Processes the seedbed record `seq` at `now` in one unit of work: decides `candidates`,
-    /// else the record's own candidate, each starting at the record's `written_at` when it has
-    /// no `valid_from` and recorded under the record, then marks the record processed with the
-    /// answers. A record already processed answers its stored answers and writes nothing.
+    /// else the record's own candidate, each recorded under the record, then marks the record
+    /// processed with the answers. A record already processed answers its stored answers and
+    /// writes nothing.
+    /// Without `valid_from` each starts at its `observed_at`, else the record's `written_at`.
     ///
     /// # Errors
     ///
@@ -1117,12 +1118,12 @@ impl<'a> Edge<'a> {
         Ok(out)
     }
 
-    /// Places `c` on the valid-time axis, from the time it was said (the seedbed record's
-    /// `written_at`, else `now`) when it has no `valid_from`, and weighs it against every
-    /// version the garden holds now that it would overlap: versions of the same single-valued
-    /// attribute (the ones the store closes) and earlier statements of the same text. The
-    /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
-    /// starts later; without `owner_decided` the first loss is the conflict.
+    /// Places `c` on the valid-time axis and weighs it against every version the garden holds
+    /// now that it would overlap: versions of the same single-valued attribute (the ones the
+    /// store closes) and earlier statements of the same text. The candidate loses to a version
+    /// of a higher-ranked source, and to one of an equal source that starts later; without
+    /// `owner_decided` the first loss is the conflict.
+    /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
     fn reconcile(
         &self,
         entity: Option<&Entity>,
@@ -1130,7 +1131,11 @@ impl<'a> Edge<'a> {
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
-        let said = self.seed.map_or(now, |s| s.written_at);
+        let said = c
+            .observed_at
+            .map(secs)
+            .or(self.seed.map(|s| s.written_at))
+            .unwrap_or(now);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
             to: c.valid_to.map(secs),

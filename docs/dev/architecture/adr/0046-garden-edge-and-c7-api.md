@@ -27,7 +27,8 @@ bare `propose`.
    of this list runs then. When the
    night stage processes the record (`seedbed_done`, ADR-0055 section 5), `ulei_garden::edge`
    decides the record's candidate, or the candidates the night gives for it, in this order,
-   with an absent `valid_from` defaulting to the record's write time:
+   with an absent `valid_from` defaulting to the candidate's `observed_at`, else the record's
+   write time:
    - reject: an empty text, entity or `source_ref`, a blank `attribute`, an inverted
      interval, an unknown domain, a `never_cache` kind (live data),
      or a value that looks secret in any field (`ulei_garden::secret::looks_secret`): a card
@@ -65,7 +66,8 @@ bare `propose`.
      kinds in `entity_candidates`, and the processing answers `queued` with that reason; nothing
      is written until `resolve`, unless the candidate would be refused for any of them.
    - placement: the candidate holds over [`valid_from`, `valid_to`); without `valid_from` it
-     starts at the record's write time, or where the equal statement it repeats starts. An open-ended version of an
+     starts at its `observed_at`, else the record's write time, or where the equal statement it
+     repeats starts. An open-ended version of an
      `attribute` that starts before a later version of it ends where that one begins, so old
      material fills in history and does not replace the present (the store clips the same
      way).
