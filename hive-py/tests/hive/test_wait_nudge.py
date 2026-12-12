@@ -36,7 +36,9 @@ def setup(env, tmp_path, **kw):
     cid = mk(conn, 'waits on a command')
     head(tmp_path, **kw)
     rid = running(conn, cid, 'hive-run-9', 500)
-    conn.execute('UPDATE runs SET started_at=? WHERE id=?', (NOW - 3000, rid))
+    (tmp_path / 'run').mkdir()
+    (tmp_path / 'run' / 'head.log').write_text('')
+    conn.execute('UPDATE runs SET started_at=?, run_dir=? WHERE id=?', (NOW - 3000, str(tmp_path / 'run'), rid))
     store.event(conn, cid, 'claimed', {'run': rid, 'role': 'worker', 'round': 1, 'steers': []})
     clock = Clock(NOW)
     d = dispatcher.Dispatcher(cfg, conn, limits_fetcher=lambda c: {}, clock=clock,

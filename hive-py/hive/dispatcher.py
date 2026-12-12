@@ -1,6 +1,7 @@
 """Dispatcher: the ONLY component that moves cards.
 
-tick() = lock → reap runs whose process is gone or past their timeout → advance cards (make reminders due and send overdue ones
+tick() = lock → reap runs whose process is gone, script runs past their timeout and heads that stay quiet past a
+head_quiet nudge → advance cards (make reminders due and send overdue ones
 directly (hive/reminder.py), stop workers that missed a steer, poll external
 executors, wake cards whose waited processes ended or that got a steer, handle finished runs, gate, judge, retry/steer round/block) → send admitted external-executor cards and
 launch heads into free slots → publish outbox to the owner inbox.
@@ -23,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, inspect, judge, liveness, store, heads, reminder, resources, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, store, heads, reminder, resources, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -186,7 +187,7 @@ class Dispatcher:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'skipped': 'another dispatcher holds the lock'}
-            reaped = self.reap()
+            reaped = self.reap() + self.stop_quiet_heads()
             self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
             # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
             early = self.schedule_checks(owner_only=True)
@@ -198,22 +199,21 @@ class Dispatcher:
                 store.meta_set(self.conn, 'dispatcher_tick', summary)
             return summary
 
-    # ── reaping: runs whose process is gone or past their timeout ─────────────
+    # ── reaping: runs whose process is gone, scripts past their timeout, quiet heads ─────────────
     def reap(self):
         """End every active local run that recorded no result while its process is gone (a 'starting' run after
-        spawn_grace_s), and kill and end as a timeout every one that ran heartbeat_stale_s (at least 120 s) past its
-        step timeout, even when its runner records an exit while being stopped."""
+        spawn_grace_s), and kill and end as a timeout every script run that ran heartbeat_stale_s (at least 120 s) past
+        its script_timeout, even when its runner records an exit while being stopped. A head run has no timeout."""
         now, n = self.clock(), 0
         grace = self.cfg.get('spawn_grace_s', 90)
         margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
         for r in self.conn.execute("""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor""").fetchall():
             card = self.conn.execute('SELECT script, script_timeout FROM cards WHERE id=?', (r['card_id'],)).fetchone()
-            timeout = card['script_timeout'] if card['script'] else store.step_timeout(self.cfg, r['step'])
             reason = None
-            if r['status'] == 'running' and now - r['started_at'] > timeout + margin:
+            if card['script'] and r['status'] == 'running' and now - r['started_at'] > card['script_timeout'] + margin:
                 self.kill(r)
-                reason = f'timeout: running {int(now - r["started_at"])}s > {timeout}s'
+                reason = f'timeout: running {int(now - r["started_at"])}s > {card["script_timeout"]}s'
             elif r['status'] == 'running' and not self.alive(r):
                 reason = 'crashed: process gone without a result'
             elif r['status'] == 'starting' and now - r['started_at'] > grace and not self.alive(r):
@@ -235,6 +235,44 @@ class Dispatcher:
                     if cur.rowcount:
                         store.event(self.conn, r['card_id'], 'run_reaped', {'run': r['id'], 'role': r['role'], 'reason': reason})
                         n += 1
+        return n
+
+    def stop_quiet_heads(self):
+        """Sample every running head run with a unit at most once per head_liveness.CHECK_S; journal one `head_quiet`
+        for a head quiet `quiet_s`, and stop the unit of one still quiet `quiet_s` after it, ending its run `crashed`
+        even when its runner records an exit while being stopped (hive/head_liveness.py). A failed stop is journaled
+        and tried again at the next check. Returns the number of runs ended."""
+        section = head_liveness.config(self.cfg)
+        now, n = self.clock(), 0
+        head_liveness.forget_ended(self.conn)
+        if not section['quiet_s']:
+            return 0
+        probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root, gh=None)
+        for r in self.conn.execute(head_liveness.ACTIVE_HEADS).fetchall():
+            if not head_liveness.due(self.conn, r['id'], now):
+                continue
+            current = head_liveness.sample(probe, r)
+            with store.tx(self.conn):
+                if self.conn.execute('SELECT status FROM runs WHERE id=?', (r['id'],)).fetchone()['status'] != 'running':
+                    continue
+                verdict = head_liveness.step(self.conn, section, r, current, now)
+            if verdict != 'stop':
+                continue
+            error = self.stop_unit(r)
+            quiet = head_liveness.state(self.conn, r['id'])
+            reason = (f"crashed: no activity for {int(now - quiet['active_at'])}s, "
+                      f"{int(now - quiet['quiet_at'])}s of it after a head_quiet nudge")
+            with store.tx(self.conn):
+                if error is not None:
+                    store.event(self.conn, r['card_id'], 'head_quiet_stop_failed', {'run': r['id'], 'error': error})
+                    continue
+                # A runner that catches the stop's SIGTERM may record an exit first; the stop still overrides it.
+                cur = self.conn.execute("""UPDATE runs SET status='crashed', ended_at=?, duration_s=?, outcome='crashed',
+                                           error=?, provider_failure=NULL WHERE id=? AND handled=0""",
+                                        (now, round(now - r['started_at'], 1), reason, r['id']))
+                if cur.rowcount:
+                    store.event(self.conn, r['card_id'], 'run_reaped', {'run': r['id'], 'role': r['role'], 'reason': reason})
+                    n += 1
         return n
 
     def alive(self, r):
@@ -1200,8 +1238,8 @@ class Dispatcher:
 
     @staticmethod
     def no_result(c, r):
-        """The local run ended without a result: the reaper ended it, or a timeout of the runner or the reaper stopped
-        its head, whatever exit the runner recorded."""
+        """The local run ended without a result: the reaper ended it (its process gone, a quiet head stopped, a script
+        past its timeout) or the runner stopped a script at its timeout, whatever exit the runner recorded."""
         return r['status'] in ('timeout', 'crashed') and r['vendor'] != c['executor']
 
     def broken_rounds(self, card_id):
@@ -2270,7 +2308,7 @@ class Dispatcher:
                 self.conn.execute('DELETE FROM meta WHERE key=?', (f"panel_wait:{c['id']}:{member['label']}",))
         job = {'argv': argv, 'cwd': str(workdir), 'env': heads.head_env(self.cfg, vendor, c['tag'], c['via']),
                'env_files': heads.via_env_files(self.cfg, c['via']), 'prompt': prompt,
-               'timeout': store.step_timeout(self.cfg, c['step']), 'vendor': vendor, 'role': role,
+               'vendor': vendor, 'role': role,
                'report_file': report_file, 'live_input': live_input,
                'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools'])}
         (run_dir / 'job.json').write_text(json.dumps(job))

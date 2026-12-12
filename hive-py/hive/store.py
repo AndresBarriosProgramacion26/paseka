@@ -196,8 +196,9 @@ def load_config(path=None):
     refuse_removed(cfg, path)
     cfg['admission'] = {**ADMISSION_DEFAULTS, **cfg.get('admission', {})}
     check_admission(cfg['admission'])
-    from . import wait_nudge, watchdog
+    from . import head_liveness, wait_nudge, watchdog
     cfg['head_wait_nudge'] = wait_nudge.config(cfg)
+    cfg['head_liveness'] = head_liveness.config(cfg)
     cfg['watchdog'] = watchdog.config(cfg)
     check_deployment(cfg)
     cfg['texts'] = {name: (path.parent / cfg['texts'][name]).read_text(encoding='utf-8') for name in TEXTS}
@@ -206,7 +207,8 @@ def load_config(path=None):
 
 
 def step_timeout(cfg, step):
-    """Seconds one head run of `step` may take: `[timeouts]` of the loaded config, 3600 for a step it does not name."""
+    """The expected seconds of one head run of `step`: `[timeouts]` of the loaded config, 3600 for a step it does not
+    name. It stops no head (hive/head_liveness.py)."""
     return cfg['timeouts'].get(step, 3600)
 
 

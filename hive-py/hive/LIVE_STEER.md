@@ -74,9 +74,9 @@ true, a hung process) while nothing in the hive notices. The dispatcher's insura
   same command (same pid and command line) is due `interval_s` after the last one; another command starts at
   `count` 1 once it has itself run `interval_s`. `interval_s = 0` turns the nudge off; an absent section means the
   defaults.
-- The runner hands each `wait_nudge` of its run to the head once, over the live channel, as a user message
-  (Claude) or `turn/steer` (Codex), and journals `wait_nudge_live` on the vendor's acknowledgement or
-  `wait_nudge_failed` when it is refused. A nudge is not a steer: the report need not quote it, an unacknowledged
+- The runner hands each `wait_nudge` of its run, and each `head_quiet` of a quiet head (`RESULTS_AND_GATES.md`), to
+  the head once, over the live channel, as a user message (Claude) or `turn/steer` (Codex), and journals
+  `wait_nudge_live` on the vendor's acknowledgement or `wait_nudge_failed` when it is refused. A nudge is not a steer: the report need not quote it, an unacknowledged
   nudge holds no exit, disables no channel and brings no stop or restart. A run without a live channel (one-shot,
   `live_input = false`) gets the journal event only.
 - A Claude head receives the message when its running tool call returns, within the same turn, or at once when its

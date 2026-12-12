@@ -2564,7 +2564,7 @@ def test_review_failures_after_late_steer_spend_failure_budget(env):
         {'id': sid, 'by': 'owner', 'delivery': 'acknowledged', 'run': workers(c)[1]['id']}]
 
 
-@pytest.mark.parametrize('failure', ['crash', 'timeout', 'exit', 'gate', 'noquote'])
+@pytest.mark.parametrize('failure', ['crash', 'exit', 'gate', 'noquote'])
 def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatch, failure):
     cfg, conn, d = env
     cfg['max_rounds'] = 2
@@ -2584,9 +2584,6 @@ def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatc
             Path(runs.run(rid)['run_dir'], 'head.log').write_text('work started\n')
             conn.execute('UPDATE runs SET heartbeat_at=? WHERE id=?', (d.clock() - 10, rid))
             d.alive = lambda r: False
-        elif failure == 'timeout':
-            conn.execute('UPDATE runs SET started_at=? WHERE id=?', (d.clock() - cfg['timeouts'][1] - 200, rid))
-            d.kill = lambda r: None
         elif failure == 'exit':
             runs.work(rid)
             conn.execute("UPDATE runs SET exit_code=1, outcome='exit 1', error='task failed' WHERE id=?", (rid,))
@@ -2605,8 +2602,8 @@ def test_real_failures_after_handoff_exhaust_only_failure_budget(env, monkeypatc
     if failure == 'noquote':
         assert payload['steers'][0]['delivery'] == 'unacknowledged'
         assert [e['data']['missing'] for e in events_of(conn, cid, 'steer_check')] == [[sid], [sid]]
-    if failure in ('crash', 'timeout'):
-        assert [r['status'] for r in workers(c)[1:]] == [failure if failure == 'timeout' else 'crashed'] * 2
+    if failure == 'crash':
+        assert [r['status'] for r in workers(c)[1:]] == ['crashed'] * 2
         assert all(r['provider_failure'] is None for r in workers(c))
 
 

@@ -92,7 +92,8 @@ def nudge(conn, section, run, command, now, live):
 
 
 def after(conn, run_id, card_id, mark=0):
-    """[(event id, text)] of the run's nudges journaled after event `mark`, oldest first."""
-    rows = conn.execute("""SELECT id, data FROM events WHERE card_id=? AND id>? AND kind='wait_nudge'
+    """[(event id, text)] of the run's nudges journaled after event `mark`, oldest first: its wait nudges and its
+    `head_quiet` events (hive/head_liveness.py)."""
+    rows = conn.execute("""SELECT id, data FROM events WHERE card_id=? AND id>? AND kind IN ('wait_nudge', 'head_quiet')
                            AND json_extract(data, '$.run')=? ORDER BY id""", (card_id, mark, run_id)).fetchall()
     return [(r['id'], json.loads(r['data'])['text']) for r in rows]
