@@ -1350,6 +1350,31 @@ fn a_turn_failed_by_a_transient_gateway_error_shows_the_russian_notice_without_r
 }
 
 #[test]
+fn a_turn_qb_refused_as_busy_says_the_local_gateway_is_busy_in_the_install_language() {
+    let line = "paseka-engine: gateway error overloaded: qb gateway busy, not the vendor: \
+                synthetic turn limit";
+    for language in [Language::En, Language::Ru] {
+        let reply = FailureReply::GatewayBusy.text(language);
+        assert_eq!(
+            shown_in(language, &[end(2, "failed", Some(line))]),
+            [sent(7, reply)],
+            "{language:?}"
+        );
+        assert_ne!(reply, TRANSIENT_FAILURE, "{language:?}");
+        assert!(!reply.contains("synthetic turn limit"), "{reply}");
+    }
+    let busy = en(FailureReply::GatewayBusy);
+    assert!(busy.contains("local model gateway is busy"), "{busy}");
+    assert!(busy.contains("again in a minute"), "{busy}");
+    assert!(!busy.to_lowercase().contains("provider"), "{busy}");
+    let vendor = "gateway error unavailable: qb gateway busy, not the vendor: synthetic";
+    assert_eq!(
+        shown_for(&[end(2, "failed", Some(vendor))]),
+        [sent(7, TRANSIENT_FAILURE)]
+    );
+}
+
+#[test]
 fn stop_during_a_held_read_is_answered_at_once_and_the_turn_ends_with_typing_stopped() {
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();

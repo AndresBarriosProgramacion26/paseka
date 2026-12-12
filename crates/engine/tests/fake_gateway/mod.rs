@@ -758,6 +758,15 @@ pub(crate) fn gateway_error(class: ErrorClass) -> GatewayError {
     }
 }
 
+/// The 503 error qb sends when the gateway itself is busy, not the vendor.
+pub(crate) fn qb_busy() -> GatewayError {
+    GatewayError {
+        retry_after: Some(1),
+        message: Some("qb gateway busy, not the vendor: synthetic turn limit".into()),
+        ..gateway_error(ErrorClass::Overloaded)
+    }
+}
+
 pub(crate) fn error_event(error: GatewayError) -> StreamEvent {
     StreamEvent {
         error: Some(error),
