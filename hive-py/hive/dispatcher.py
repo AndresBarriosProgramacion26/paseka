@@ -1618,7 +1618,7 @@ class Dispatcher:
         self._nudged_at = now
         probe = inspect.Probe(cgroup_root=self.cgroup_root, proc_root=self.proc_root, gh=None)
         n = 0
-        for r in self.conn.execute(wait_nudge.ACTIVE_WORKERS, (now - section['interval_s'],)).fetchall():
+        for r in self.conn.execute(wait_nudge.NUDGE_RUNS, (now - section['interval_s'],)).fetchall():
             command = wait_nudge.longest(probe, r)
             if command is None or command['age_s'] < section['interval_s']:
                 continue

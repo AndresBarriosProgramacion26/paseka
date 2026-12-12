@@ -135,8 +135,12 @@ because its step's `[timeouts]` passed. A dead head is stopped instead (`hive/he
 `Dispatcher.stop_quiet_heads`): at most once a minute the dispatcher samples every running head
 run with a unit (a worker, reviewer or panel run of a vendor head) through `inspect.Probe`: the
 size of its `head.log` and the summed CPU time (utime+stime of `/proc/<pid>/stat`) and I/O byte
-counts (`/proc/<pid>/io`) of its unit's processes but the runner. Any change is activity, and the
-last sample and activity time are kept per run in `meta` (`head_activity:<run>`). With no activity
+counts (`/proc/<pid>/io`) of its unit's processes but the runner, and the command in flight, the one
+`wait_nudge.longest` reports (`LIVE_STEER.md`, Wait nudge), with the CPU time of its process tree.
+Any change is activity, and so is every check that finds a command in flight: a head waiting on a
+command is never quiet, however long and silently the command runs, and its count starts when no
+command is in flight. The last sample, the activity time and the last check at which the command's
+CPU time or `head.log` grew are kept per run in `meta` (`head_activity:<run>`). With no activity
 for `[head_liveness] quiet_s` (default 1200, 0 = off) the card gets one `head_quiet` event (run,
 round, role, how long it was quiet, whether the run has a live channel, a text), which the runner
 hands to a live head as a wait nudge (`LIVE_STEER.md`); activity after it starts the count again.
@@ -144,7 +148,10 @@ With still no activity `quiet_s` after that event the unit is stopped with
 `systemctl --user stop --no-block` and the run ends `crashed` with an error naming the inactivity,
 even when its runner caught the stop and recorded an exit; a stop that cannot be queued is a
 `head_quiet_stop_failed` event and is tried at the next check. A head of the popen launcher has
-no unit and ends only when its process is gone. A script run `heartbeat_stale_s` (at least
+no unit and ends only when its process is gone. A watch tick (`hive/watch.py`) whose child is
+past its lease keeps waiting while the child's worker run is running and the last check did not
+find its head quiet `quiet_s`; a child with no running worker run or a quiet head is cancelled and
+its items stay owed, so the dead-head stop bounds the wait. A script run `heartbeat_stale_s` (at least
 120 s) past its `script_timeout` is killed and ended as a `timeout` without a result, even when
 its runner caught the stop and recorded an exit; a script the runner itself stopped at its
 `script_timeout` (status `timeout`) has no result either. Such a run fails its round through
