@@ -121,7 +121,10 @@ Values go as `--flag=value` and positionals after `--`, so no value is read as a
 `--hold` is added to every create when `hive_mcp.hold` is true. The server mirrors the CLI's
 cheap checks before it runs anything, so the model gets a typed error rather than a traceback:
 blank title, goal, acceptance or criteria; an acceptance that is only a vague word (`done`, `ok`,
-`-`, ...); `test -s REPORT.md` without `review`; a NUL in any string. Everything else the CLI
+`-`, ...); `test -s REPORT.md` without `review`; a NUL in any string. It also refuses a title,
+goal, details, acceptance or criteria that ends with `...[truncated]` or holds the engine's
+placeholder `[argument elided by context compression: N characters]` (ADR-0025 section 3), a
+text cut by history compression that the caller resends in full. Everything else the CLI
 decides (`bash -n` of the acceptance among it): its `hive: card rejected: <text>`, `hive: steer
 rejected: ...` or `hive: <text>` is the tool error `<text>` (`isError`). Any other failure is the
 tool error `the hive CLI failed (exit N): <its last stderr line, at most 300 characters>`; a kill

@@ -90,7 +90,7 @@ const MAX_TAIL_MESSAGE_FLOOR: usize = 8;
 const PRESSURE_KEEP_RECENT_MESSAGES: usize = 3;
 const RESTART_HANDOFF_PROBE_EXTRA_MESSAGES: usize = 4;
 const TOOL_ARGS_TRUNCATE_OVER: usize = 500;
-const TOOL_ARGS_STRING_HEAD: usize = 200;
+const TOOL_ARGS_STRING_OVER: usize = 200;
 const ERROR_TEXT_MAX_CHARS: usize = 220;
 const TOOL_CALL_REMOVED: &str = "(tool call removed)";
 /// Error texts the reference reads as a timeout.
@@ -1969,7 +1969,8 @@ fn stub_tail(rows: &mut [Row], from: usize, pointers: &Pointers) -> usize {
     stubbed
 }
 
-/// Cuts every string longer than 200 characters in the arguments of a long tool call.
+/// Replaces every string longer than 200 characters in the arguments of a long tool call by
+/// a placeholder naming only its length, so no cut of it can be copied into a new call.
 fn truncate_tool_arguments(row: &mut Row) {
     if row.kind != Kind::Assistant {
         return;
@@ -1988,8 +1989,11 @@ fn truncate_tool_arguments(row: &mut Row) {
 
 fn shrink(value: &mut Value) {
     match value {
-        Value::String(s) if s.chars().count() > TOOL_ARGS_STRING_HEAD => {
-            *s = format!("{}...[truncated]", text::head(s, TOOL_ARGS_STRING_HEAD));
+        Value::String(s) if s.chars().count() > TOOL_ARGS_STRING_OVER => {
+            *s = format!(
+                "[argument elided by context compression: {} characters]",
+                s.chars().count()
+            );
         }
         Value::Object(map) => map.values_mut().for_each(shrink),
         Value::Array(items) => items.iter_mut().for_each(shrink),

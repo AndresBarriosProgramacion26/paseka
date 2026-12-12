@@ -73,6 +73,11 @@ const EMPTY_ACCEPTANCES: [&[&str]; 4] = [
     &["[", "-s", "./REPORT.md", "]"],
 ];
 
+/// The end of a text that a history compression cut to its head.
+const CUT_SUFFIX: &str = "...[truncated]";
+/// The start of the engine's placeholder for a long argument of an old tool call.
+const ELIDED_ARGUMENT: &str = "[argument elided by context compression";
+
 /// The JSON of a generated C2 output.
 macro_rules! to_value {
     ($value:expr) => {
@@ -238,6 +243,16 @@ fn not_blank(field: &str, text: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// `text` is not a cut or placeholder that history compression left in an earlier call.
+fn not_cut(field: &str, text: &str) -> Result<(), Refusal> {
+    if text.trim_end().ends_with(CUT_SUFFIX) || text.contains(ELIDED_ARGUMENT) {
+        return refuse(format!(
+            "{field} was cut by context compression: resend the full text of {field}"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether `id` is a card id, `h_` and 8 lowercase hex digits.
 pub fn is_card_id(id: &str) -> bool {
     id.len() == 10
@@ -268,11 +283,14 @@ pub fn is_label(text: &str) -> bool {
 }
 
 fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
+    not_cut("title", &input.title)?;
     bounded("title", &input.title, 1, 200)?;
     not_blank("title", &input.title)?;
+    not_cut("goal", &input.goal)?;
     bounded("goal", &input.goal, 1, 8000)?;
     not_blank("goal", &input.goal)?;
     if let Some(details) = &input.details {
+        not_cut("details", details)?;
         bounded("details", details, 0, 32000)?;
     }
     if !(1..=5).contains(&input.step) {
@@ -296,6 +314,7 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
         }
         (None, None) => return refuse("one of acceptance and accept_review is required"),
         (Some(acceptance), None) => {
+            not_cut("acceptance", acceptance)?;
             bounded("acceptance", acceptance, 1, 2000)?;
             let lowered = acceptance.trim().to_lowercase();
             if VAGUE.contains(&lowered.as_str()) {
@@ -311,6 +330,7 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
             }
         }
         (None, Some(criteria)) => {
+            not_cut("accept_review", criteria)?;
             bounded("accept_review", criteria, 1, 4000)?;
             not_blank("accept_review", criteria)?;
         }
