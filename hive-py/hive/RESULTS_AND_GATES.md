@@ -167,11 +167,15 @@ dispatcher handles a run's exit record while the unit's `cgroup.procs` lists oth
 - no `RESULT:` first line and another exit: the card waits as below.
 
 A waiting card is `blocked` with `wait_reason` `process` and a `process_wait` event with their
-pids and command lines (each cut to 500 characters). Once the unit holds none of them, the next tick
-queues the card for a new worker round with a `process_ended` event; its feedback names
-the processes, when the run exited, when they were seen ended, and the last 20 lines of
-the head's last message. That round spends no `max_rounds`, takes no backoff, and the
-stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
+pids and command lines (each cut to 500 characters). Once the unit's `cgroup.procs` lists none of
+those pids, the next tick queues the card for a new worker round with a `process_ended` event; its
+feedback names the processes, when the run exited, when they were seen ended, and the last 20 lines of
+the head's last message. A steer the waited run did not see queues the card on the next tick as well,
+whatever still runs, with a `steer_round` event; that round's prompt carries the steer. Either way
+the unit is stopped first when it still holds other processes (a polling loop forks a new child on
+every pass, which the wait never named), recorded as `process_stopped`; a stop that cannot be queued
+is a `process_stop_failed` event and the card waits on until a later tick's stop is queued. That
+round spends no `max_rounds`, takes no backoff, and the stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
 exited and still has its unit, stops the unit and with it the processes. The popen launcher
 has no unit, so its heads' processes are neither waited on nor stopped.
 
