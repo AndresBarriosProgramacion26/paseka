@@ -810,77 +810,9 @@ fn kind_name(kind: HiveCreateInputKind) -> &'static str {
 /// The arguments of the hive's CLI after its command for `call`: every value as one
 /// `--flag=value` word, positionals after `--`.
 pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
-    let flag = |name: &str, value: &str| format!("--{name}={value}");
     let mut args: Vec<String> = Vec::new();
     match call {
-        Call::Create(c) => {
-            args.extend(["create".into(), "--json".into()]);
-            args.push(flag("title", &c.title));
-            args.push(flag("goal", &c.goal));
-            if let Some(acceptance) = &c.acceptance {
-                args.push(flag("acceptance", acceptance));
-            }
-            if let Some(criteria) = &c.accept_review {
-                args.push(flag("accept-review", criteria));
-            }
-            args.push(flag("step", &c.step.to_string()));
-            args.push(flag("source", &c.source));
-            args.push(flag("created-by", &settings.actor));
-            let series = c.every.is_some() || c.cron.is_some();
-            args.push(flag(
-                "kind",
-                if series {
-                    "series_run"
-                } else {
-                    kind_name(c.kind.unwrap_or(HiveCreateInputKind::OwnerTask))
-                },
-            ));
-            if let Some(details) = c.details.as_deref().filter(|d| !d.is_empty()) {
-                args.push(flag("body", details));
-            }
-            if c.review == Some(true) {
-                args.push("--review".into());
-            }
-            if c.urgent == Some(true) {
-                args.push("--urgent".into());
-            }
-            if let Some(via) = &c.via {
-                args.push(flag("via", via));
-            }
-            if c.privileged == Some(true) {
-                args.push("--privileged".into());
-            }
-            if settings.hold || c.hold == Some(true) {
-                args.push("--hold".into());
-            }
-            match c.owner_visible {
-                Some(true) => args.push("--owner-visible".into()),
-                Some(false) => args.push("--no-owner-visible".into()),
-                None => {}
-            }
-            if let Some(key) = &c.idem_key {
-                args.push(flag("idem", key));
-            }
-            if let Some(text) = &c.reminder {
-                args.push(flag("reminder", text));
-            }
-            let timing = [
-                ("not-before", c.not_before.clone()),
-                ("recheck-every", c.recheck_every.clone()),
-                ("recheck-until", c.recheck_until.clone()),
-                ("recheck-max", c.recheck_max.map(|n| n.to_string())),
-                ("every", c.every.clone()),
-                ("cron", c.cron.clone()),
-                ("tz", c.tz.clone()),
-                ("until", c.until.clone()),
-                ("max-runs", c.max_runs.map(|n| n.to_string())),
-            ];
-            for (name, value) in timing {
-                if let Some(value) = value {
-                    args.push(flag(name, &value));
-                }
-            }
-        }
+        Call::Create(c) => create_argv(c, settings, &mut args),
         Call::RegisterTurn(t) => register_turn_argv(t, settings, &mut args),
         Call::List(l) => list_argv(l, &mut args),
         Call::Inspect(c) => {
@@ -913,6 +845,78 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
         }
     }
     args
+}
+
+/// The arguments of `create` for the input `c`: the server's actor as `--created-by`, every
+/// value as one `--flag=value` word.
+fn create_argv(c: &HiveCreateInput, settings: &Settings, args: &mut Vec<String>) {
+    let flag = |name: &str, value: &str| format!("--{name}={value}");
+    args.extend(["create".into(), "--json".into()]);
+    args.push(flag("title", &c.title));
+    args.push(flag("goal", &c.goal));
+    if let Some(acceptance) = &c.acceptance {
+        args.push(flag("acceptance", acceptance));
+    }
+    if let Some(criteria) = &c.accept_review {
+        args.push(flag("accept-review", criteria));
+    }
+    args.push(flag("step", &c.step.to_string()));
+    args.push(flag("source", &c.source));
+    args.push(flag("created-by", &settings.actor));
+    let series = c.every.is_some() || c.cron.is_some();
+    args.push(flag(
+        "kind",
+        if series {
+            "series_run"
+        } else {
+            kind_name(c.kind.unwrap_or(HiveCreateInputKind::OwnerTask))
+        },
+    ));
+    if let Some(details) = c.details.as_deref().filter(|d| !d.is_empty()) {
+        args.push(flag("body", details));
+    }
+    if c.review == Some(true) {
+        args.push("--review".into());
+    }
+    if c.urgent == Some(true) {
+        args.push("--urgent".into());
+    }
+    if let Some(via) = &c.via {
+        args.push(flag("via", via));
+    }
+    if c.privileged == Some(true) {
+        args.push("--privileged".into());
+    }
+    if settings.hold || c.hold == Some(true) {
+        args.push("--hold".into());
+    }
+    match c.owner_visible {
+        Some(true) => args.push("--owner-visible".into()),
+        Some(false) => args.push("--no-owner-visible".into()),
+        None => {}
+    }
+    if let Some(key) = &c.idem_key {
+        args.push(flag("idem", key));
+    }
+    if let Some(text) = &c.reminder {
+        args.push(flag("reminder", text));
+    }
+    let timing = [
+        ("not-before", c.not_before.clone()),
+        ("recheck-every", c.recheck_every.clone()),
+        ("recheck-until", c.recheck_until.clone()),
+        ("recheck-max", c.recheck_max.map(|n| n.to_string())),
+        ("every", c.every.clone()),
+        ("cron", c.cron.clone()),
+        ("tz", c.tz.clone()),
+        ("until", c.until.clone()),
+        ("max-runs", c.max_runs.map(|n| n.to_string())),
+    ];
+    for (name, value) in timing {
+        if let Some(value) = value {
+            args.push(flag(name, &value));
+        }
+    }
 }
 
 /// The arguments of the commands that change the hive (`steer`, `cancel`, `resolve`, `reminder`,
