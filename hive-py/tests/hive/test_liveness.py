@@ -381,9 +381,10 @@ def test_a_steer_to_a_card_waiting_on_live_processes_stops_them_and_reaches_the_
         (steer, 'handed_off', worker['id'])]
 
 
-def test_a_failed_stop_keeps_the_card_waiting_on_its_processes(world):
+def test_a_failed_stop_keeps_the_card_waiting_until_a_later_stop_is_queued(world):
     _, conn, d, _ = world
-    d.stop_unit = lambda r: d.stopped.append(r['unit']) or 'systemctl exit 1: bus gone'
+    error = ['systemctl exit 1: bus gone']
+    d.stop_unit = lambda r: d.stopped.append(r['unit']) or error[0]
     cid = mk(conn, '[ok] head leaves a loop polling a pull request')
     d.tick()
     run = leave(conn, d, claim(conn, d, cid), LOOP)
@@ -391,9 +392,15 @@ def test_a_failed_stop_keeps_the_card_waiting_on_its_processes(world):
     api.steer(conn, cid, 'The pull request is merged; go on.', 'owner')
     d.tick()
     card = api.get(conn, cid)
-    assert (card['state'], card['wait_reason'], d.stopped) == ('blocked', 'process', [run['unit']])
-    assert kinds_of(card, 'process_stop_failed') == [{'run': run['id'], 'round': 1, 'error': 'systemctl exit 1: bus gone'}]
-    assert kinds_of(card, 'steer_round') == []
+    failed = kinds_of(card, 'process_stop_failed')
+    assert (card['state'], card['wait_reason']) == ('blocked', 'process')
+    assert failed and failed == [{'run': run['id'], 'round': 1, 'error': error[0]}] * len(d.stopped)
+    assert set(d.stopped) == {run['unit']} and kinds_of(card, 'steer_round') == []
+    error[0] = None
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], card['round'], card['wait_reason']) == ('running', 2, None)
+    assert len(kinds_of(card, 'steer_round')) == 1 and len(kinds_of(card, 'process_stopped')) == 1
 
 
 def test_waited_round_leaves_the_stuck_count_unchanged(world):
