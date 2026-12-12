@@ -17,7 +17,8 @@
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
 //! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
 //! package of `plugins.dir` that fails to load gets an `ok plugins` line with its refusal: the
-//! plugin host keeps it off and runs the others.
+//! plugin host keeps it off and runs the others. A config without `engine.web_helper` gets an
+//! `ok web` line naming the setting: the engine then offers no web tools.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -90,7 +91,8 @@ impl Line {
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
 /// systemd, units, sockets, qb, hive, one per hive unit still running another release, bot and
-/// update, one per refused plugin package, then one per connector of the registry, in that order.
+/// update, one per refused plugin package, web when it warns, then one per connector of the
+/// registry, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -139,6 +141,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(dir) => lines.extend(plugins(&dir)),
             Err(reason) => lines.push(Line::fail("plugins", &reason, "fix paseka.toml")),
         }
+        lines.extend(web(config));
     }
     lines.extend(
         CONNECTORS
@@ -157,6 +160,20 @@ pub fn plugins(dir: &Path) -> Vec<Line> {
         .into_iter()
         .map(|(name, line)| Line::ok("plugins", &format!("{name} is off, refused: {line}")))
         .collect()
+}
+
+/// An `ok web` warning when `config` has no `engine.web_helper`, without which the engine offers
+/// no `web_search` and `web_extract`; none when it is set.
+#[must_use]
+pub fn web(config: &Config) -> Option<Line> {
+    config.get("engine.web_helper").is_none().then(|| {
+        Line::ok(
+            "web",
+            "engine.web_helper is unset, so the agent has no web_search and web_extract; run \
+             deploy/bootstrap.sh again, which sets it, or set engine.web_helper to the installed \
+             paseka-web",
+        )
+    })
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).

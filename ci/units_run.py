@@ -1192,14 +1192,14 @@ def install_script(*args: str) -> str:
 def lists() -> dict[str, str]:
     return show(
         "paseka-engine.service", "DropInPaths", "TemporaryFileSystem", "InaccessiblePaths",
-        "BindPaths", system=True,
+        "BindPaths", "BindReadOnlyPaths", system=True,
     )
 
 
 def dropins_loaded(home: Path, work: Path) -> str:
     """Every drop-in through ``deploy/install.sh --system`` with synthetic parameters:
     ``systemd-analyze verify`` accepts the units with them, and the manager applies them in order,
-    with 40 and then without it."""
+    with 40 and then without it, ``paseka-web`` of the home bound read-only in both."""
     synthetic = work / "dropins"
     paths = {
         "PASEKA_SECRETARY_CHECKOUT": synthetic / "agent",
@@ -1236,18 +1236,23 @@ def dropins_loaded(home: Path, work: Path) -> str:
         raise Failure(f"with 40, InaccessiblePaths={full['InaccessiblePaths']}")
     if str(paths["PASEKA_SECRETARY_BRAIN"]) not in full["BindPaths"]:
         raise Failure(f"with 40, BindPaths={full['BindPaths']} lost drop-in 30's")
+    web = home / ".local/bin/paseka-web"
+    if str(web) not in full["BindReadOnlyPaths"]:
+        raise Failure(f"with 40, BindReadOnlyPaths={full['BindReadOnlyPaths']} lacks {web}")
     root(["rm", "-f", str(DROPIN_DIR / DROPINS[-1])])
     root(["systemctl", "daemon-reload"])
     tight = lists()
     if f"{home}:ro" not in tight["TemporaryFileSystem"]:
         raise Failure(f"without 40, TemporaryFileSystem={tight['TemporaryFileSystem']}")
+    if str(web) not in tight["BindReadOnlyPaths"]:
+        raise Failure(f"without 40, BindReadOnlyPaths={tight['BindReadOnlyPaths']} lacks {web}")
     for path in (deny, home / ".ssh", paths["PASEKA_SECRETARY_CHECKOUT"] / "secrets"):
         if str(path) not in tight["InaccessiblePaths"]:
             raise Failure(f"without 40, InaccessiblePaths={tight['InaccessiblePaths']} lacks {path}")
     return (f"verify accepts {', '.join(DROPINS)}; with 40 TemporaryFileSystem="
             f"{full['TemporaryFileSystem']} and InaccessiblePaths={full['InaccessiblePaths']}; "
             f"without it TemporaryFileSystem={tight['TemporaryFileSystem']} and the deny lists of "
-            "05, 10 and 30")
+            f"05, 10 and 30; {web} bound read-only with and without 40")
 
 
 def remove_system() -> None:

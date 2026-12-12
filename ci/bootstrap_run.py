@@ -23,7 +23,8 @@ the enabled ones by the ``[night]`` of the template, the hive set up (ADR-0114, 
 hive's tools and its env file 0600 and in no output, ``hive-watchdog.env``, ``paseka.toml`` naming
 the hive's tools, Claude Code from a stand-in installer on the fake GitHub and ``claude-hive`` of
 the template, with the hive's tools, watchdog and units enabled,
-``paseka.toml`` with the context window of each route, the model asset
+``paseka.toml`` with the context window of each route and the web tools' keys, ``web_helper``
+naming the installed ``paseka-web``, the model asset
 downloaded, checked against its line, installed 0600 under ``~/.local/share``, recorded and
 ``[garden.embedder]`` enabled on it, the installed ``paseka-garden`` on that ``paseka.toml``
 answering C7 ``health`` with the dense side ready, a ``SOUL.md`` of
@@ -60,7 +61,8 @@ profile full refusing a model asset of other bytes than its line with one line a
 written, ``--model FILE`` installed after its ``FILE.sha256`` and recorded, and an uninstall
 removing it,
 reruns keeping the sections, keys and values the owner added to
-``paseka.toml``, a plugin file and then a unit file that ``install.manifest`` lists and the release
+``paseka.toml``, a rerun adding the web tools' keys ``engine.web_helper``, ``web_base_url`` and
+``web_store`` a ``paseka.toml`` lacks and keeping custom values of them byte for byte, a plugin file and then a unit file that ``install.manifest`` lists and the release
 no longer ships removed and named by a rerun, which restarts the units, after a reload of the user
 manager for the unit file, a rerun from a release whose hive has another build identity restarting
 the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` among them, once
@@ -588,14 +590,27 @@ def quiet(done: subprocess.CompletedProcess[str], bindir: Path) -> str:
     return info[0]
 
 
-def expect_config(toml: Path, statedir: Path, full: bool) -> str:
-    """``paseka.toml`` with the window of each route and, for profile full only, the tables
-    [memory], [garden] and [night] of the template."""
+def web_settings(bindir: Path, statedir: Path) -> dict[str, str]:
+    """The web tools' keys of ``[engine]`` the template fills for an install."""
+    return {"web_helper": f"{bindir}/paseka-web", "web_base_url": "https://api.exa.ai",
+            "web_store": f"{statedir}/engine/web"}
+
+
+def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool) -> str:
+    """``paseka.toml`` with the window of each route, the web tools' keys with ``web_helper``
+    naming an installed executable and, for profile full only, the tables [memory], [garden] and
+    [night] of the template."""
     config = tomllib.loads(toml.read_text(encoding="utf-8"))
     engine = config.get("engine", {})
     windows = {a: engine.get("routes", {}).get(a, {}).get("context_length") for a in ROUTES}
     if windows != dict.fromkeys(ROUTES, WINDOW):
         raise Failure(f"paseka.toml has the windows {windows}, not {WINDOW} for each of {ROUTES}")
+    web = web_settings(bindir, statedir)
+    got = {k: engine.get(k) for k in web}
+    if got != web:
+        raise Failure(f"paseka.toml's web keys are {got}, not {web}")
+    if not os.access(web["web_helper"], os.X_OK) or not Path(web["web_helper"]).is_file():
+        raise Failure(f"engine.web_helper {web['web_helper']} is not an installed executable")
     night = config.get("night")
     want = {"route": "small", "state": f"{statedir}/night", "sources": "dialogue",
             "max_usd": "1.0"}
@@ -605,7 +620,7 @@ def expect_config(toml: Path, statedir: Path, full: bool) -> str:
                       f"not {want}")
     if not full and tables:
         raise Failure(f"paseka.toml of profile minimal has {sorted(tables)}")
-    return (f"context_length {WINDOW} on {', '.join(ROUTES)}"
+    return (f"context_length {WINDOW} on {', '.join(ROUTES)}, {web} with an executable helper"
             + (f", [night] {want}" if full else ", no table of profile full"))
 
 
@@ -904,7 +919,7 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"paseka.toml lacks {sorted(want - lines)}")
         if any("@" in x for x in lines if not x.startswith("#")):
             raise Failure("paseka.toml keeps a placeholder")
-        config = expect_config(toml, statedir, full=True)
+        config = expect_config(toml, statedir, bindir, full=True)
         soul = expect_soul(statedir, "Buzz", "English")
         if not (statedir / "inbox/ENABLED").is_file():
             raise Failure(f"no {statedir / 'inbox/ENABLED'}")
@@ -1252,6 +1267,39 @@ def run(release: Path, work: Path) -> bool:
                 "rerun without answers (nothing changed) and by one with another owner id, which "
                 f"rewrites only owner_ids and owner_session; {restart}")
 
+    def web_kept() -> str:
+        """A rerun over a paseka.toml without the web tools' keys adds all three with the
+        template's values; a rerun over custom values of them keeps the file byte for byte."""
+        original = toml.read_text(encoding="utf-8")
+        web = web_settings(bindir, statedir)
+        bare = "".join(x for x in original.splitlines(keepends=True)
+                       if x.split("=", 1)[0].strip() not in web)
+        if len(original.splitlines()) - len(bare.splitlines()) != len(web):
+            raise Failure(f"paseka.toml does not hold each of {sorted(web)} once")
+        toml.write_text(bare, encoding="utf-8")
+        ok(bootstrap(home, ("--release-dir", str(release))))
+        engine = tomllib.loads(toml.read_text(encoding="utf-8"))["engine"]
+        added = {k: engine.get(k) for k in web}
+        if added != web:
+            raise Failure(f"a rerun over paseka.toml without the web keys gives {added}, not {web}")
+        custom = {"web_helper": "/opt/example/bin/paseka-web",
+                  "web_base_url": "https://search.example.invalid",
+                  "web_store": "/srv/example/engine/web"}
+        text = toml.read_text(encoding="utf-8")
+        for key, value in web.items():
+            line = f'{key} = "{value}"\n'
+            if text.count(line) != 1:
+                raise Failure(f"paseka.toml does not hold {line.strip()!r} once")
+            text = text.replace(line, f'{key} = "{custom[key]}"\n')
+        toml.write_text(text, encoding="utf-8")
+        ok(bootstrap(home, ("--release-dir", str(release))))
+        kept = toml.read_text(encoding="utf-8")
+        toml.write_text(original, encoding="utf-8")
+        if kept != text:
+            raise Failure("a rerun over custom web keys changed paseka.toml")
+        return (f"a rerun adds {web} to a paseka.toml without them and keeps {custom} byte for "
+                "byte")
+
     def removed() -> str:
         """A file of install.sh's manifest that the release no longer ships is removed by a rerun,
         which then restarts the units like any change; a unit file first reloads the user manager
@@ -1491,7 +1539,7 @@ def run(release: Path, work: Path) -> bool:
         if enable not in new_calls(calls):
             raise Failure(f"with hive.toml the calls {new_calls(calls)} lack {enable!r}")
         minimal = expect_config(other / ".config/paseka/paseka.toml",
-                                other / ".local/state/paseka", full=False)
+                                other / ".local/state/paseka", other / ".local/bin", full=False)
         migrated = [line for line in done.stdout.splitlines() if line.startswith("migrated ")]
         if len(migrated) != 1 or not (other / ".config/paseka/data/hive.db").is_file():
             raise Failure(f"with hive.toml not one migrate line and its store: {done.stdout[-800:]}")
@@ -1738,6 +1786,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
+            check("bootstrap adds the web keys a paseka.toml lacks and keeps set ones", web_kept),
             check("bootstrap takes install.sh's removed files as a change", removed),
             check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),

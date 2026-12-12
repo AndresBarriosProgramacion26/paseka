@@ -786,11 +786,12 @@ fn a_daemon_that_names_no_version_is_up_without_one() {
 
 #[test]
 fn hive_mcp_down_is_its_line_with_the_reason_and_never_changes_the_exit_status() {
-    let refused = closed_port();
     let other = HiveFake::start(
         b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
     let garbage = HiveFake::start(b"SSH-2.0-synthetic\r\n");
+    // Taken while the fakes hold their ports, so the kernel cannot hand this freed one to them.
+    let refused = closed_port();
     for (addr, reason) in [
         (refused, "connect: Connection refused"),
         (other.addr.clone(), "answered 404, not 401"),

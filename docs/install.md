@@ -253,7 +253,10 @@ line says; for nightly the newest release, pre-releases included): `ok update: v
 channel stable, newer than the installed v0.1.0; rerun the install command to upgrade
 (docs/install.md, Upgrade)`, else `ok update: v0.1.0 on channel stable, the newest release`; this
 line is always `ok`, also as `ok update: not checked: <why>` when the API cannot be reached, so
-neither an available release nor an offline host fails doctor, and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+neither an available release nor an offline host fails doctor, a warning when `paseka.toml` has
+no `engine.web_helper`, without which the agent has no web tools (`ok web: engine.web_helper is
+unset, so the agent has no web_search and web_extract; run deploy/bootstrap.sh again, which sets
+it, or set engine.web_helper to the installed paseka-web`; none while it is set), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no
@@ -329,7 +332,12 @@ and the replication `enabled = true` in
 
 In every profile the owner's turns run on route `main`, compaction on `compact` and the night
 gardener on `small`; `paseka.toml` gives each route alias its context window in
-`[engine.routes.<alias>]`, of which compaction's threshold is a share. On a first install
+`[engine.routes.<alias>]`, of which compaction's threshold is a share. In every profile the agent
+has the web tools `web_search` and `web_extract`: `paseka.toml` gets `engine.web_helper` naming
+the installed `~/.local/bin/paseka-web`, `engine.web_base_url` Exa's `https://api.exa.ai` and
+`engine.web_store` `~/.local/state/paseka/engine/web`, where `web_extract` keeps the full text of a
+page it cut. A rerun adds those the file lacks and keeps the values it has. The tools answer once
+the owner sends `/secret EXA_API_KEY` ([connectors](connectors.md#the-connector-registry)). On a first install
 the run says `first install into <dir>`, prints one `info:` line on the IOPS caps and the engine's
 sandbox, and ends naming the CLI by its full path, `the CLI is <home>/.local/bin/paseka: ...`,
 which a shell without `~/.local/bin` on `PATH` needs. Before it restarts the engine, it waits up

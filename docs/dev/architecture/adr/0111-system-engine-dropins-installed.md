@@ -19,8 +19,8 @@ system unit filled by hand)
 
 1. `deploy/systemd/system/ulei-engine.service.d/` ships four templates, read in name order:
    `10-host.conf` (more `InaccessiblePaths=`, parameter `ULEI_HOST_DENY`), `20-home-allowlist.conf`
-   (the home behind `TemporaryFileSystem=<home>:ro`, the engine's binary, config, state directory
-   and attachments bound back), `30-secretary-health.conf` (the secretary's checkout, brain, health
+   (the home behind `TemporaryFileSystem=<home>:ro`, the engine's binary, its web helper
+   `paseka-web` (optional, read-only), config, state directory and attachments bound back), `30-secretary-health.conf` (the secretary's checkout, brain, health
    log and health data bound) and `40-owner-full-access.conf`. 40 resets `TemporaryFileSystem=`
    and `InaccessiblePaths=` and sets again the runtime directory's tmpfs and the Docker socket's
    denial; it keeps the binds, so what 20 and 30 make writable stays writable.
