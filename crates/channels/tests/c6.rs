@@ -10,6 +10,7 @@ mod support {
     pub(crate) mod fake_bot_api;
     pub(crate) mod fake_c6;
     pub(crate) mod fake_clock;
+    pub(crate) mod scratch;
 }
 
 use std::fs;
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use support::fake_bot_api::{self, FakeBotApi, Recorded, typing_calls};
 use support::fake_c6::{Answer, FakeC6, Gate, Socket, end, error, ok, page, start, text};
 use support::fake_clock::FakeClock;
+use support::scratch::Scratch;
 
 const CHAT: i64 = 1001;
 const OTHER_CHAT: i64 = 1002;
@@ -853,10 +855,14 @@ fn cursors(engine: &FakeC6) -> Vec<(String, u64)> {
 }
 
 #[test]
-fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_reply() {
+fn an_interim_text_reaches_no_message_and_the_final_is_the_only_one() {
+    let scratch = Scratch::new("interim");
+    let chart = scratch.path("chart.png");
+    fs::write(&chart, b"\x89PNG\r\n\x1a\nsynthetic-png").expect("chart");
+    let interim = format!("text before a tool call\nMEDIA:{}", chart.display());
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();
-    script_sends(&h.bot, 2);
+    script_sends(&h.bot, 1);
     let held = Gate::new();
     engine.script("submit_turn", accepted(0));
     engine.script("turn_events", page("t-0", "running", &[start()]));
@@ -866,35 +872,31 @@ fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_repl
         page(
             "t-0",
             "ended",
-            &[text(3, "final", "**Готово**"), end(4, "completed", None)],
+            &[
+                text(3, "final", "**Done** after the tool call"),
+                end(4, "completed", None),
+            ],
         ),
     );
-    h.turn(7, "сделай", None);
+    h.turn(7, "do it", None);
     h.wait_for_typing(1);
-    held.open(page(
-        "t-0",
-        "running",
-        &[text(2, "interim", "Смотрю файлы")],
-    ));
-    h.bot.wait_sent(2);
-    let requests: Vec<Recorded> = h
-        .bot
-        .requests()
-        .into_iter()
-        .filter(|r| r.method() != "getMe")
+    held.open(page("t-0", "running", &[text(2, "interim", &interim)]));
+    h.bot.wait_sent(1);
+    let requests = h.bot.requests();
+    let sends: Vec<&str> = requests
+        .iter()
+        .map(Recorded::method)
+        .filter(|m| m.starts_with("send") && *m != "sendChatAction")
         .collect();
-    let methods: Vec<&str> = requests.iter().map(Recorded::method).collect();
-    assert_eq!(
-        methods,
-        [
-            "sendChatAction",
-            "sendMessage",
-            "sendChatAction",
-            "sendMessage"
-        ]
+    assert_eq!(sends, ["sendMessage"]);
+    let needle = b"text before a tool call";
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.body.windows(needle.len()).any(|w| w == needle)),
+        "the interim text reached Telegram"
     );
-    assert_eq!(requests[1].json()["disable_notification"], json!(true));
-    assert_eq!(requests[3].json().get("disable_notification"), None);
+    assert!(typing_calls(&requests, CHAT) >= 1);
     assert_eq!(
         cursors(&engine),
         [
@@ -903,13 +905,9 @@ fn start_interim_final_and_end_reach_telegram_as_typing_the_interim_and_the_repl
             ("t-0".to_owned(), 2)
         ]
     );
-    let interim = plan_reply("Смотрю файлы", None, false, &SendOptions::default());
     assert_eq!(
         h.finish_with_typing_stopped(),
-        [
-            (None, interim.messages[0].text.clone()),
-            sent(7, "**Готово**")
-        ]
+        [sent(7, "**Done** after the tool call")]
     );
 }
 

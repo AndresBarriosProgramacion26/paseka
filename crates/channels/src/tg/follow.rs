@@ -230,11 +230,8 @@ impl Follow {
                 *typing = true;
                 Ok(false)
             }
-            Event::Interim(text) => {
-                self.outbox
-                    .deliver(self.chat_id, None, text.as_str(), false)?;
-                Ok(false)
-            }
+            // The owner gets only the turn's final text; typing shows the work before it.
+            Event::Interim(_) => Ok(false),
             Event::Reaction { message_id, emoji } => {
                 self.outbox
                     .react(self.chat_id, *message_id, emoji.as_str())?;
@@ -282,7 +279,7 @@ impl Follow {
     }
 
     fn reply(&self, reply_to: Option<i64>, text: impl Into<String>) -> Result<(), Closed> {
-        self.outbox.deliver(self.chat_id, reply_to, text, true)
+        self.outbox.deliver(self.chat_id, reply_to, text)
     }
 }
 
