@@ -51,7 +51,7 @@ owner and exits, with the exit codes of ADR-0097 section 4.
   queued the thread sleeps in its channel's receive. The stop waits until every queued call is
   made. Each accepted turn is read by its chat's `follow` thread (ADR-0034).
 - `outbound`: `tg::Outbound` runs the `deliver` jobs of `tg::Outbox` handles in order on its
-  thread: chat, reply target, text, final or interim, executed as the `render::plan_reply` plan
+  thread: chat, reply target, text, final or silent, executed as the `render::plan_reply` plan
   through `Sender` (section 7). With nothing queued it sleeps in its channel's receive. The stop
   waits until every queued job is done.
 - `typing`: `turn_started` and `turn_ended` of `tg::Outbox` drive the typing indicator of a chat
@@ -89,7 +89,7 @@ The `typing` thread keeps one `TypingRefresh` per chat on the `Clock` of the sha
 `turn_started` starts it with the cooldown deadline the chat's previous turn left, `turn_ended`
 stops it and keeps the entry while that cooldown lasts. Cadence calls go through a client whose
 connect, read and write timeouts are `TYPING_SEND_TIMEOUT`, so a call that times out is abandoned as
-the reference cancels it. The `typing` after an interim reply goes through the shared client on
+the reference cancels it. The `typing` after a silent message goes through the shared client on
 the same thread before the `outbound` thread sends its next message, is skipped during the
 chat's cooldown and records its outcome, as the reference's `send` calls `send_typing`.
 
@@ -150,7 +150,7 @@ it shows, which the ingress reads as its `MessageTexts`.
 
 ## Consequences
 
-- The reader of a turn's `turn_events` (ADR-0031) delivers its interim and final texts through
+- The reader of a turn's `turn_events` (ADR-0031) delivers its final text through
   an `Outbox`, calling `turn_started` and `turn_ended` around each turn; the STT client plugs
   in as the ingress's `Transcriber`.
 - `ci/budgets.sh` gets the `ulei-tg` row of ADR-0017 section 4 with its idle driver.

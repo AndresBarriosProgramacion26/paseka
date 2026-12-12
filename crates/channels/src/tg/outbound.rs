@@ -58,7 +58,7 @@ enum Typing {
     Started(i64),
     /// The turn's end; `done` is told once no more `typing` of the turn can be sent.
     Ended(i64, mpsc::Sender<()>),
-    /// The `typing` after an interim reply; `done` is told once it was sent or skipped.
+    /// The `typing` after a silent message; `done` is told once it was sent or skipped.
     Retrigger(i64, mpsc::Sender<()>),
 }
 
@@ -71,10 +71,9 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// Delivers `text` (the agent's Markdown) to `chat_id`, the first message replying to
-    /// `reply_to`. `notify` marks a turn's final answer: it rings, leaves the typing indicator
-    /// alone and sends its `MEDIA:` files after the text, each once; an interim text is silent,
-    /// shows no `MEDIA:` tags, sends no file and sends `typing` again. A blank text sends nothing.
+    /// Delivers `text` (the agent's Markdown) to `chat_id` as a ringing reply, the first message
+    /// replying to `reply_to`, then its `MEDIA:` files, each once; the typing indicator is left
+    /// alone. A blank text sends nothing.
     ///
     /// # Errors
     /// [`Closed`] when the delivery thread is gone.
@@ -83,14 +82,13 @@ impl Outbox {
         chat_id: i64,
         reply_to: Option<i64>,
         text: impl Into<String>,
-        notify: bool,
     ) -> Result<(), Closed> {
         self.deliveries
             .send(Delivery {
                 chat_id,
                 reply_to,
                 text: text.into(),
-                notify,
+                notify: true,
                 once: None,
                 react: None,
                 plain: false,
@@ -268,7 +266,7 @@ impl Outbound {
                         continue;
                     }
                     match job.once {
-                        None => worker.deliver(job.chat_id, job.reply_to, &job.text, job.notify),
+                        None => worker.deliver(job.chat_id, job.reply_to, &job.text),
                         Some(done) => {
                             let sent =
                                 worker.send_once(job.chat_id, job.reply_to, &job.text, job.notify);
@@ -314,12 +312,12 @@ impl Outbound {
     }
 }
 
-/// The `typing` thread: the cadence of every running turn and the `typing` after an interim
-/// reply.
+/// The `typing` thread: the cadence of every running turn and the `typing` after a silent
+/// message.
 struct Cadence {
     /// Cadence calls, bounded by [`TYPING_SEND_TIMEOUT`].
     client: Client,
-    /// The client of the deliveries, for the `typing` after an interim reply.
+    /// The client of the deliveries, for the `typing` after a silent message.
     shared: Client,
     clock: Arc<dyn Clock>,
     /// Typing state per chat: running during a turn, kept stopped while its cooldown lasts.
@@ -475,23 +473,18 @@ impl Worker {
         }
     }
 
-    /// [`Self::deliver_text`] of `text` without its `MEDIA:` tags, then the files of a final
-    /// reply (`notify`); an interim text sends none.
-    fn deliver(&self, chat_id: i64, reply_to: Option<i64>, text: &str, notify: bool) {
-        if !notify {
-            self.deliver_text(chat_id, reply_to, &self.media.display(text), notify);
-            return;
-        }
+    /// [`Self::deliver_text`] of `text` without its `MEDIA:` tags, then its files.
+    fn deliver(&self, chat_id: i64, reply_to: Option<i64>, text: &str) {
         let reply = self.media.extract(text);
-        self.deliver_text(chat_id, reply_to, &reply.text, notify);
+        self.deliver_text(chat_id, reply_to, &reply.text);
         self.send_files(chat_id, &reply);
     }
 
     /// The reference's `_send_with_retry` around `send`: transient failures are retried and
     /// end in the failure notice, any other failure but a response timeout resends the start
     /// of the reply once.
-    fn deliver_text(&self, chat_id: i64, reply_to: Option<i64>, text: &str, notify: bool) {
-        let plan = plan_reply(text, reply_to, notify, &self.options);
+    fn deliver_text(&self, chat_id: i64, reply_to: Option<i64>, text: &str) {
+        let plan = plan_reply(text, reply_to, true, &self.options);
         if plan.messages.is_empty() {
             return;
         }
@@ -514,7 +507,7 @@ impl Worker {
                 format!("{FORMATTING_FAILED}{head}")
             }
         };
-        let plan = plan_reply(&resend, reply_to, notify, &self.options);
+        let plan = plan_reply(&resend, reply_to, true, &self.options);
         if let Err(err) = self.send(chat_id, &plan) {
             eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
         }
@@ -556,7 +549,7 @@ impl Worker {
     }
 
     /// The reference's `send`: every chunk as `MarkdownV2`, as plain text when Telegram
-    /// rejects the markup; `typing` again after an interim reply.
+    /// rejects the markup; `typing` again after a silent message.
     fn send(&self, chat_id: i64, plan: &SendPlan) -> Result<(), bot_api::Error> {
         for message in &plan.messages {
             self.send_chunk(chat_id, message)?;
