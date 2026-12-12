@@ -119,6 +119,7 @@ fresh worker/synthesis reports stop the card in failed `blocked`, with a
 attempts resets the comparison. The normal `task_blocked` event includes
 `loop_stopped=true` and goes to the secretary inbox even for local-delivery cards.
 The normal audited cancellation still closes such cards.
+A report that misses the same steers in two consecutive rounds loop-stops as well (`LIVE_STEER.md`).
 Cards with `recheck_every`, recurring containers, and their instances are exempt
 from both identical-result stops: unchanged results are expected while waiting.
 Normal retry limits, recheck bounds, cancellation and timeouts still apply.

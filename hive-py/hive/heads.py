@@ -442,7 +442,7 @@ def worker_prompt(card, round_no, feedback, steers, stopped=None, report_file='R
               'workspace: check them, keep what is right, and finish the card.']
     if steers:
         p += ['', '## Owner clarifications', 'Sent by the owner after the card was written. Your result must follow them.',
-              'In REPORT.md quote each one verbatim and say how you applied it.']
+              'In REPORT.md quote each one verbatim (a `> ` blockquote is fine) and say how you applied it.']
         for s in steers:
             if not s['after_round']:
                 when = 'before round 1'

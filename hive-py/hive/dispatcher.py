@@ -1436,7 +1436,8 @@ class Dispatcher:
 
     def steers_acknowledged(self, c, r):
         """Inside a tx. Every steer the worker run claimed must be quoted in a report this run's head wrote;
-        otherwise the round fails with the same clarifications (retry, or blocked after max_rounds) and False is returned."""
+        otherwise the round fails with the same clarifications (retry, or blocked after max_rounds), or the card
+        loop-stops when the previous round missed the same ones, and False is returned."""
         claim = self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='claimed' AND json_extract(data, '$.run')=?",
                                   (c['id'], r['id'])).fetchone()
         claimed = sorted(set(json.loads(claim['data']).get('steers', []) + store.live_steers(self.conn, r['id'])))
@@ -1449,10 +1450,27 @@ class Dispatcher:
                                                          'missing': missing, 'acknowledged': [i for i in claimed if i not in missing]})
         if not missing:
             return True
+        if self.missed_again(c, r, missing):
+            self.loop_stop(c, f"two consecutive worker reports do not quote clarification(s) {missing}")
+            return False
         self.fail(c, f"round {r['round']} report does not quote clarification(s) {missing}",
                   feedback='\n\n'.join(['REPORT.md did not quote these owner clarifications. Apply each one and quote it verbatim in REPORT.md:']
                                         + [f"From {texts[i]['by']}:\n{texts[i]['text']}" for i in missing]))
         return False
+
+    def missed_again(self, c, r, missing):
+        """The card's previous worker round missed the same steers and no steer arrived since it started."""
+        prior = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker'
+                                     AND round<? AND member IS ? ORDER BY id DESC LIMIT 1""",
+                                  (c['id'], r['round'], r['member'])).fetchone()
+        if not prior:
+            return False
+        check = self.conn.execute("""SELECT data FROM events WHERE card_id=? AND kind='steer_check'
+                                     AND json_extract(data, '$.run')=?""", (c['id'], prior['id'])).fetchone()
+        if not check or set(json.loads(check['data'])['missing']) != set(missing):
+            return False
+        return self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='steer' AND at>?",
+                                 (c['id'], prior['started_at'])).fetchone() is None
 
     def stopped_for_steer(self, r):
         return self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='steer_stop' AND json_extract(data, '$.run')=?",
