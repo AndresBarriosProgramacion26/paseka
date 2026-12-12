@@ -2,7 +2,7 @@
 
 tick() = lock → reap runs whose process is gone or past their timeout → advance cards (make reminders due and send overdue ones
 directly (hive/reminder.py), stop workers that missed a steer, poll external
-executors, wake cards whose waited processes ended, handle finished runs, gate, judge, retry/steer round/block) → send admitted external-executor cards and
+executors, wake cards whose waited processes ended or that got a steer, handle finished runs, gate, judge, retry/steer round/block) → send admitted external-executor cards and
 launch heads into free slots → publish outbox to the owner inbox.
 Every transition is a CAS inside BEGIN IMMEDIATE; the outbox row for a final
 state is written in the same transaction as the state change.
@@ -1340,18 +1340,35 @@ class Dispatcher:
         return self.conn.execute('SELECT * FROM runs WHERE id=?', (wait['run'],)).fetchone(), wait['processes']
 
     def wake_after_processes(self):
-        """Queue every card waiting on processes whose run's unit holds none of them any more. The round spends no
-        failure and no backoff; its feedback names the processes, when they were seen ended and the last message."""
+        """Queue every card waiting on processes once its run's unit holds none of the waited pids any more, or once a
+        steer its waited run did not see arrived; a unit that still holds processes is stopped first, and a stop that
+        cannot be queued keeps the card waiting. Neither round spends a failure or a backoff."""
         n = 0
         for c in self.conn.execute('SELECT * FROM cards WHERE state=? AND wait_reason=?', ('blocked', api.WAIT_PROCESS)).fetchall():
             r, processes = self.process_wait(c['id'])
-            if liveness.leftovers(r, self.cgroup_root, self.proc_root):
+            found = liveness.leftovers(r, self.cgroup_root, self.proc_root)
+            steers = [s['id'] for s in store.unseen_steers(self.conn, r['id'])]
+            # Only the waited pids hold the card: a polling loop keeps forking children the wait never named.
+            waited = {p['pid'] for p in processes}
+            if not steers and any(p['pid'] in waited for p in found):
                 continue
+            error = self.stop_unit(r) if found else None
             now = self.clock()
             with store.tx(self.conn):
-                if store.cas_card(self.conn, c, 'queued', wait_reason=None, block_reason=None,
-                                  feedback=self.process_context(r, processes, now)):
-                    store.event(self.conn, c['id'], 'process_ended', {'run': r['id'], 'round': c['round'], 'at': now})
+                if error is not None:
+                    self.record_stop(c, r, found, error)
+                    continue
+                if steers:
+                    queued = store.cas_card(self.conn, c, 'queued', wait_reason=None, block_reason=None, feedback=None)
+                    kind, data = 'steer_round', {'round': c['round'], 'steers': steers}
+                else:
+                    queued = store.cas_card(self.conn, c, 'queued', wait_reason=None, block_reason=None,
+                                            feedback=self.process_context(r, processes, now))
+                    kind, data = 'process_ended', {'run': r['id'], 'round': c['round'], 'at': now}
+                if queued:
+                    if found:
+                        self.record_stop(c, r, found, None)
+                    store.event(self.conn, c['id'], kind, data)
                     n += 1
         return n
 

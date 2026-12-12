@@ -19,6 +19,8 @@ LEFTOVERS = {4001: b'sleep\x00600\x00', 4002: b'make\x00-j2\x00'}
 # What a head's browser tool leaves behind: the browser and one of its helpers.
 BROWSER = {4101: b'/tmp/ms-playwright/chromium-1/chrome-linux/chrome\x00--headless\x00',
            4102: b'/tmp/ms-playwright/chromium-1/chrome-linux/chrome\x00--type=renderer\x00'}
+# A loop a head left polling a pull request: its shell and the sleep of the current pass.
+LOOP = {4201: b'sh\x00poll.sh\x00', 4202: b'sleep\x00600\x00'}
 # A head that hands a long step to a process it started writes no result line (the workspace rule).
 HANDOFF = 'Started the build detached; it writes out.txt when it ends.'
 
@@ -332,6 +334,66 @@ def test_ended_leftovers_give_a_new_round_with_their_context_and_no_failure(worl
     assert (f"Run {first['id']} (worker) exited at 1970-01-01T00:16:40Z and left 2 process(es) running; "
             'all of them had ended by 1970-01-01T00:26:40Z:\n- pid 4001: sleep 600\n- pid 4002: make -j2\n\n'
             'Last lines of its last message:\nlast words') in prompt
+
+
+def test_a_polling_loop_ended_by_hand_wakes_the_card_and_stops_the_sleep_it_forked_since(world):
+    """The wait names the loop's shell and the sleep of its pass when the card parked; a later pass forks a sleep the
+    wait never named, which outlives the shell when that is killed."""
+    _, conn, d, now = world
+    cid = mk(conn, '[ok] head leaves a loop polling a pull request')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LOOP)
+    d.tick()
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, 4201, 4203], {4203: LOOP[4202]})
+    now[0] += 600
+    d.tick()
+    assert (api.get(conn, cid)['state'], d.stopped) == ('blocked', [])
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, 4203], {})
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], card['round'], card['wait_reason'], card['retry_streak']) == ('running', 2, None, 0)
+    assert [e['run'] for e in kinds_of(card, 'process_ended')] == [run['id']]
+    assert d.stopped == [run['unit']]
+    assert kinds_of(card, 'process_stopped') == [
+        {'run': run['id'], 'round': 1, 'gate_passed': None, 'processes': [{'pid': 4203, 'cmdline': 'sleep 600'}]}]
+
+
+def test_a_steer_to_a_card_waiting_on_live_processes_stops_them_and_reaches_the_next_round(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] head leaves a loop polling a pull request')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LOOP)
+    d.tick()
+    text = 'The pull request is merged; go on.'
+    steer = api.steer(conn, cid, text, 'owner')
+    d.tick()
+    card = api.get(conn, cid)
+    worker = latest(conn, cid)
+    assert (card['state'], card['round'], card['wait_reason']) == ('running', 2, None)
+    assert d.stopped == [run['unit']]
+    assert kinds_of(card, 'process_stopped') == [
+        {'run': run['id'], 'round': 1, 'gate_passed': None,
+         'processes': [{'pid': 4201, 'cmdline': 'sh poll.sh'}, {'pid': 4202, 'cmdline': 'sleep 600'}]}]
+    assert kinds_of(card, 'steer_round') == [{'round': 1, 'steers': [steer]}]
+    assert kinds_of(card, 'process_ended') == [] and kinds_of(card, 'retry') == []
+    assert f'(from owner)\n{text}' in worker['prompt']
+    assert [(s['id'], s['delivery'], s['run']) for s in api.steer_deliveries(conn, cid)] == [
+        (steer, 'handed_off', worker['id'])]
+
+
+def test_a_failed_stop_keeps_the_card_waiting_on_its_processes(world):
+    _, conn, d, _ = world
+    d.stop_unit = lambda r: d.stopped.append(r['unit']) or 'systemctl exit 1: bus gone'
+    cid = mk(conn, '[ok] head leaves a loop polling a pull request')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LOOP)
+    d.tick()
+    api.steer(conn, cid, 'The pull request is merged; go on.', 'owner')
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], card['wait_reason'], d.stopped) == ('blocked', 'process', [run['unit']])
+    assert kinds_of(card, 'process_stop_failed') == [{'run': run['id'], 'round': 1, 'error': 'systemctl exit 1: bus gone'}]
+    assert kinds_of(card, 'steer_round') == []
 
 
 def test_waited_round_leaves_the_stuck_count_unchanged(world):
