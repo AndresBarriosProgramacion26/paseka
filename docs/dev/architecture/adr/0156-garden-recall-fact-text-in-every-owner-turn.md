@@ -421,8 +421,8 @@ ms, the host's 500 ms kept). The fix removes the length dependence:
 - An owner turn carries up to 8 small facts (at most 1,500 characters, about 500 tokens) of
   text. A direct question about something the garden holds is answered without a tool call; the
   agent still calls `garden_search` for more.
-- The context costs tokens on every owner turn; the block is appended to the user message, so
-  the cached prompt prefix stays stable (as in the reference agent).
+- The context costs tokens on every owner turn; the block is in the turn context's tail message
+  after the cache boundary (ADR-0022), so the cached prompt prefix stays stable.
 - The calibrated gate makes the number of recalled facts depend on the query; an empty recall is
   a normal outcome and is visible in the digest.
 - Without the secret filter the garden holds and shows the owner's phone numbers, ids and

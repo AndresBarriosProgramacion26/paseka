@@ -2448,16 +2448,17 @@ fn the_context_reaches_every_request_of_its_turn_after_the_prompt_and_before_a_p
     ended(s, "chat", &second.turn.unwrap());
 
     let sent: Vec<Vec<String>> = turns(&fake).iter().map(|b| user_texts(b)).collect();
-    let input = format!("hi\n\n{context}\n\nStay brief.");
+    let tail = format!("{context}\n\nStay brief.");
     assert_eq!(
         sent,
         [
-            vec![input.clone()],
-            vec![input, SUMMARY_REQUEST.to_owned()],
+            vec!["hi".to_owned(), tail.clone()],
+            vec!["hi".to_owned(), SUMMARY_REQUEST.to_owned(), tail],
             vec![
                 "hi".to_owned(),
                 SUMMARY_REQUEST.to_owned(),
-                "next\n\nStay brief.".to_owned(),
+                "next".to_owned(),
+                "Stay brief.".to_owned(),
             ],
         ]
     );

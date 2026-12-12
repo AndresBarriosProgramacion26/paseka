@@ -126,8 +126,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit tests of
   `prompt::plugins`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
-  `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call and
-  compaction, never a message or tool text; unset, nothing is written. A trace failure is one
+  `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call,
+  compaction and `prefix_break` (a request whose messages before the turn context's tail do not
+  start with the session's previous request's, with its `cause` and `expected`, ADR-0022), never
+  a message or tool text; unset, nothing is written and no prefix is hashed. A trace failure is one
   stderr line per process and never fails a turn; the model never sees the file.
 - The event journal (`src/events.rs`, ADR-0116) is an owner-designed addition, not a port: with
   `engine.events_file` set, each trace line projected through the one allowlist in

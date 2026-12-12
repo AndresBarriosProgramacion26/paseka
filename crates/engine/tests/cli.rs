@@ -14,8 +14,8 @@ use std::process::{Child, Command, Output, Stdio};
 
 use fake_gateway::{
     Answer, FakeGateway, SUMMARY_REQUEST, Scratch, call, cancels, dead, gateway_error, json_bytes,
-    pid_file, request, route, stop, text, text_step, thinking, tool_step, turns, untagged,
-    usage_of,
+    last_user_texts, pid_file, request, route, stop, text, text_step, thinking, tool_step, turns,
+    untagged, usage_of,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::generated::c4g::{
@@ -1436,14 +1436,6 @@ fn archive_search_asks_the_memory_socket_of_the_config_when_garden_forest_and_hi
 }
 
 /// The text of the last message of the `n`-th turn request `fake` got.
-fn sent_input(fake: &FakeGateway, n: usize) -> String {
-    let sent = request(&turns(fake)[n]);
-    sent.messages.last().unwrap().content[0]
-        .text
-        .clone()
-        .unwrap()
-}
-
 /// The config of [`reminder_config`] with `garden` appended.
 fn garden_config(fake: &FakeGateway, db: &Path, dir: &Path, garden: &str) -> PathBuf {
     let config = reminder_config(fake, db, dir, None);
@@ -1514,19 +1506,22 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     let stored = Journal::open(&db).unwrap().session("chat").unwrap();
     assert_eq!(stored.system_prompt.as_deref(), Some(sent[2].as_str()));
 
-    let first = sent_input(&fake, 0);
+    let first = last_user_texts(&fake, 0);
+    assert_eq!(first[..1], ["When is Anna's birthday?"], "{first:?}");
+    let context = &first[1];
+    assert!(context.starts_with("<memory-context>\n"), "{context}");
     assert!(
-        first.starts_with("When is Anna's birthday?\n\n<memory-context>\n"),
-        "{first}"
-    );
-    assert!(
-        first.ends_with(
+        context.ends_with(
             "\n- Anna's birthday is on 3 May. [f:1, from 2023-11-14]\n</memory-context>"
         ),
-        "{first}"
+        "{context}"
     );
-    assert!(!sent_input(&fake, 1).contains("<memory-context>"));
-    assert!(sent_input(&fake, 2).contains("<memory-context>"));
+    let recalled = |n: usize| {
+        last_user_texts(&fake, n)
+            .concat()
+            .contains("<memory-context>")
+    };
+    assert_eq!((recalled(1), recalled(2)), (false, true));
     let asked: Vec<Value> = garden
         .requests()
         .iter()
@@ -1624,7 +1619,7 @@ fn a_garden_that_is_down_or_slow_leaves_an_owner_turn_without_recall_and_one_std
             "{lines}"
         );
         assert!(lines.ends_with("; the turn runs without it\n"), "{lines}");
-        assert_eq!(sent_input(&fake, 0), "When is Anna's birthday?");
+        assert_eq!(last_user_texts(&fake, 0), ["When is Anna's birthday?"]);
         assert!(!late, "{said}: the turn waited for the garden's answer");
     }
 }
@@ -1852,12 +1847,15 @@ fn the_reminder_reaches_the_requests_of_a_main_channel_owner_turn_and_never_the_
 
     let bodies = turns(&fake);
     let user = |text: &str| ("user".to_owned(), text.to_owned());
+    let reminder = user("Synthetic reminder.");
     for body in &bodies[..2] {
-        assert_eq!(texts(body)[0], user("first\n\nSynthetic reminder."));
+        let sent = texts(body);
+        assert_eq!(sent[0], user("first"));
+        assert_eq!(sent.last(), Some(&reminder));
     }
     let second = texts(&bodies[2]);
     assert_eq!(second[0], user("first"));
-    assert_eq!(second[4], user("second\n\nSynthetic reminder."));
+    assert_eq!(&second[4..], [user("second"), reminder]);
     for body in &bodies[3..] {
         assert!(!String::from_utf8_lossy(body).contains("Synthetic"));
     }
@@ -2609,16 +2607,16 @@ fn the_next_turn_repeats_the_system_text_tools_and_stored_history_of_the_last_by
 
     let sent = request(last).messages;
     let resent = request(next).messages;
-    assert_eq!(stored.len(), sent.len() + 1);
+    let before_tail = sent.len() - 1;
+    assert_eq!(stored.len(), sent.len());
     assert_eq!(resent[..stored.len()], stored[..]);
-    assert_eq!(resent[1..sent.len()], sent[1..]);
+    assert_eq!(resent[..before_tail], sent[..before_tail]);
     let user = |text: &str| ("user".to_owned(), text.to_owned());
-    assert_eq!(texts(last)[0], user("first\n\nSynthetic reminder."));
+    let reminder = user("Synthetic reminder.");
+    assert_eq!(texts(last)[0], user("first"));
+    assert_eq!(texts(last).last(), Some(&reminder));
     assert_eq!(texts(next)[0], user("first"));
-    assert_eq!(
-        texts(next)[stored.len()..],
-        [user("second\n\nSynthetic reminder.")]
-    );
+    assert_eq!(texts(next)[stored.len()..], [user("second"), reminder]);
     let reminders = String::from_utf8_lossy(next)
         .matches("Synthetic reminder.")
         .count();

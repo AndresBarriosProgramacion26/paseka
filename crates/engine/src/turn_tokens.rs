@@ -180,7 +180,7 @@ pub struct Count {
     pub system: usize,
     /// The tool schemas.
     pub tools: usize,
-    /// The recalled facts the turn context appends to the owner's message.
+    /// The recalled facts of the turn context that follows the owner's message.
     pub memory: usize,
     /// The messages before the owner's.
     pub history: usize,
@@ -310,8 +310,7 @@ impl Setup {
     /// The [`Count`] of the request of `input`.
     pub fn count(&self, input: &Input) -> Count {
         let request = self.request(input);
-        let at = request.messages.len().saturating_sub(1);
-        let (history, sent) = request.messages.split_at(at);
+        let (history, sent) = request.messages.split_at(input.history.len());
         let message = messages_tokens_rough(&[text_message(Role::User, &input.message)]);
         Count {
             tokens: request_tokens_rough(&request),

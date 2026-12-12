@@ -18,8 +18,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c4g::{
-    Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, RouteInfo,
-    RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
+    Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, Role,
+    RouteInfo, RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
 };
 use paseka_engine::agent::{Sleeper, ThreadSleeper};
 use paseka_engine::skills::Skills;
@@ -894,6 +894,21 @@ pub(crate) fn turns(fake: &FakeGateway) -> Vec<Vec<u8>> {
         .filter(|r| r.target() == "POST /v1/model/turn")
         .map(|r| r.body)
         .collect()
+}
+
+/// The first-block texts of the user messages that end the `n`-th recorded turn request, in
+/// order: the owner's input, then the turn context's tail when the turn has one.
+pub(crate) fn last_user_texts(fake: &FakeGateway, n: usize) -> Vec<String> {
+    let sent = request(&turns(fake)[n]);
+    let mut texts = Vec::new();
+    for message in sent.messages.iter().rev() {
+        match message.content.first().and_then(|b| b.text.clone()) {
+            Some(text) if message.role == Role::User => texts.push(text),
+            _ => break,
+        }
+    }
+    texts.reverse();
+    texts
 }
 
 /// The route alias of each recorded turn request, in order.
