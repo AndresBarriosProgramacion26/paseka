@@ -10,36 +10,7 @@ use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind
 use paseka_garden::search::Basis;
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::entity;
-
-fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
-    c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some(entity.into()),
-        source_ref: "msg:1".into(),
-        valid_from: None,
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: Some(c7::SourceKind::Owner),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
-    }
-}
-
-fn address(fact: &str, source: c7::SourceKind, from: f64) -> c7::ProposeRequest {
-    c7::ProposeRequest {
-        attribute: Some("address".into()),
-        source_kind: Some(source),
-        valid_from: Some(from),
-        ..cand("Ada Example", fact)
-    }
-}
+use support::{address, cand, entity, observed, seed_record};
 
 fn accepted(o: &Outcome) -> FactId {
     match o {
@@ -199,6 +170,74 @@ fn an_older_open_ended_version_fills_in_history_and_keeps_the_present() {
     assert_eq!(store.fact(&id).unwrap().unwrap().valid_to, Some(300));
     assert_eq!(current(&store, 600), ["Ada lives at 3 Old Road."]);
     assert_eq!(texts_at(&store, 250, 600), ["Ada lives at 7 Sample Lane."]);
+}
+
+#[test]
+fn a_seeded_candidate_starts_at_its_observed_at_not_at_the_records_write() {
+    let mut store = Store::open_in_memory().unwrap();
+    let said = observed(cand("Ada Example", "Ada sings in a choir."), 100);
+    let seq = seed_record(&mut store, &said, 300);
+    let answers = Edge::new(&mut store, EdgeConfig::default())
+        .process_seed(seq, None, 400)
+        .unwrap();
+    let [answer] = answers.as_slice() else {
+        panic!("{answers:?}");
+    };
+    assert_eq!(answer.status, c7::ProposalStatus::Accepted);
+    let id = FactId(answer.fact_id.clone().unwrap());
+    let fact = store.fact(&id).unwrap().unwrap();
+    assert_eq!((fact.valid_from, fact.recorded_at), (100, 400));
+}
+
+/// Ada's addresses observed at `100` and `200`, both recorded in the seedbed at `300` and
+/// processed at `400` in `order`; her versions of the address the garden then holds current.
+fn dated_moves_processed_in(order: [usize; 2]) -> Vec<(String, i64, Option<i64>)> {
+    let mut store = Store::open_in_memory().unwrap();
+    let moves = [
+        ("Ada lives at 3 Old Road.", 100),
+        ("Ada lives at 7 Sample Lane.", 200),
+    ];
+    let seqs = moves.map(|(text, at)| {
+        let said = observed(address(text, c7::SourceKind::Owner, 0.0), at);
+        seed_record(&mut store, &said, 300)
+    });
+    for i in order {
+        let answers = Edge::new(&mut store, EdgeConfig::default())
+            .process_seed(seqs[i], None, 400)
+            .unwrap();
+        assert_eq!(
+            answers[0].status,
+            c7::ProposalStatus::Accepted,
+            "{answers:?}"
+        );
+    }
+    let mut kept: Vec<_> = store
+        .history(&EntityId("ada-example".into()))
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.superseded_at.is_none())
+        .map(|f| (f.text, f.valid_from, f.valid_to))
+        .collect();
+    kept.sort();
+    kept
+}
+
+#[test]
+fn dated_values_of_one_attribute_decided_in_one_night_leave_the_later_one_current() {
+    let expected = [
+        ("Ada lives at 3 Old Road.".to_owned(), 100, Some(200)),
+        ("Ada lives at 7 Sample Lane.".to_owned(), 200, None),
+    ];
+    assert_eq!(
+        dated_moves_processed_in([0, 1]),
+        expected,
+        "the earlier first"
+    );
+    assert_eq!(
+        dated_moves_processed_in([1, 0]),
+        expected,
+        "the later first"
+    );
 }
 
 #[test]

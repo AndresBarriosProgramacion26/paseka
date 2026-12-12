@@ -86,9 +86,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `seedbed_take` only reads, the records after `after` by `seq` when given. `seedbed_done`
   checks every ref before it processes any, then runs `Edge::process_seed` per record, one
   unit of work each: the edge decides the given candidates, else the record's own, a candidate
-  without `valid_from` starting at the record's `written_at`; every `edge_proposal` row it
-  writes names the record in `seed`; the record is marked processed with the answers, and a
-  processed record answers them again and writes nothing (ADR-0055 section 5). A failed item
+  without `valid_from` starting at its `observed_at`, else the record's `written_at`; every
+  `edge_proposal` row it writes names the record in `seed`; the record is marked processed
+  with the answers, and a processed record answers them again and writes nothing (ADR-0055
+  section 5). A failed item
   leaves the items before it processed: the daemon answers `store_failed`, counts it in
   `health.failed_proposes` with one stderr line `garden: seedbed_done failed: <class>`, and
   still renders the core profile and wakes the worker for the facts the processed items wrote.
