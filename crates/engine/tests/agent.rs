@@ -1523,7 +1523,7 @@ fn a_history_that_does_not_end_in_a_user_message_fails_naming_the_step_and_sends
         )
     );
     assert!(out.messages.is_empty(), "{out:?}");
-    assert!(turns(&fake).is_empty());
+    assert_eq!(turns(&fake), [] as [Vec<u8>; 0]);
 }
 
 #[test]
