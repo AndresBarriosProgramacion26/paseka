@@ -40,7 +40,7 @@ refreshes the indicator concurrently with every send, `_send_with_retry` back-of
 | Event | Owner sees |
 |---|---|
 | `start` | `Outbox::turn_started`: typing from now on |
-| `interim` | The text through `Outbox::deliver` as an interim: no reply target, silent, `typing` again after it (`_interim_assistant_cb` without a stream consumer, `interim_assistant_messages` on) |
+| `interim` | Nothing; typing runs on (`interim_assistant_messages` off, section 6). The event stays in the turn's events and journal |
 | `final` | `Outbox::turn_ended`, then the text as the final reply to the turn's message; a silence marker sends nothing; the `(empty)` stand-in becomes the reference's no-response notice (`gateway/run.py`, the `"(empty)"` sentinel check); a text shaped like a provider failure becomes its category reply (section 6) |
 | `end` `completed`, `max_steps`, `halted` | `turn_ended`; the answer was the `final`, and without one nothing is sent |
 | `end` `interrupted` | `turn_ended`; nothing (an interrupted run's silence is intentional in `_normalize_empty_agent_response`; ADR-0031 section 6 for a run without model calls) |
@@ -80,7 +80,7 @@ queued messages are sent. A turn the engine still runs is not read again after t
 The typing cadence runs on a `typing` thread of its own instead of the `outbound` thread, on
 the `Clock` of the shared `Sender`, so a delivery that sleeps in `_send_with_retry` back-off or
 flood pacing holds no `typing` back, as in the reference. The thread owns the per-chat
-`TypingRefresh` state. The `typing` after an interim reply is handed to it by the `outbound`
+`TypingRefresh` state. The `typing` after a silent message is handed to it by the `outbound`
 thread, which waits until it is sent or skipped, so it never follows the next message. In the
 same way `Outbox::turn_ended` returns only once the thread has stopped the turn's refresh, and
 the reader delivers the turn's final reply after it, so no `typing` of the turn reaches Telegram
@@ -90,6 +90,7 @@ after that reply.
 
 | Reference (module) | Here | Why |
 |---|---|---|
+| `gateway/display_config.py` turns `interim_assistant_messages` on for Telegram, and `_interim_assistant_cb` sends each interim assistant message as a silent message | No `interim` reaches the chat, and no setting turns it back on | The owner's decision (paseka issue 659): the text between tool calls is noise in the chat; the typing indicator shows the turn is still working, and the final text is the answer. |
 | The agent runs in the gateway process; there is nothing to wait for | A held `turn_events` is bounded by the call timeout and called again | The engine is another process (ADR-0031 section 2); the bound keeps a stuck socket from holding the reader for good. |
 | `gateway/response_filters.py` `is_autonomous_silence_response`, the loose marker match of cron and webhook lanes | Not ported | `ulei-tg` has no such lane. |
 | `gateway/run.py` `_sanitize_gateway_final_response` removes lone UTF-16 surrogates | Not ported | No counterpart: a Rust `String` cannot hold one. |

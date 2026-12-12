@@ -75,7 +75,8 @@ What the code has today, and what a detach has to respect:
 - The channel reads each accepted turn's `turn_events` in acceptance order, one turn after the other
   (`crates/channels/src/tg/follow.rs`): a reply of a newer turn is not shown before the older turn's
   `end`.
-- Reactions are emitted at the turn's end; interim texts go to the chat while the turn runs.
+- Reactions are emitted at the turn's end; interim texts stay in the turn's events and only its
+  final text goes to the chat (ADR-0034 section 2).
 - C6 has no steer (ADR-0028 section 8); `interrupt` stops the session's running turn only.
 - The hive starts every run itself; an external executor is sent a job by the dispatcher and polled,
   and its run holds no slot. There is no way to register a run that is already running, and a card

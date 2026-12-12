@@ -490,9 +490,8 @@ qb --socket <QBD_SOCKET> state          # as <QB_USER>
 
 Expected:
 
-- Telegram: typing while the turn runs, interim messages without a reply target when the model
-  writes text between tool calls, then the reply `Linux` to the owner's message (ADR-0034
-  section 2).
+- Telegram: typing while the turn runs, no message for the model's text between tool calls,
+  then the reply `Linux` to the owner's message (ADR-0034 section 2).
 - `paseka status`: `session: ... idle since <time>, queue 0, route <ROUTE_MAIN>` and `last turn:
   <turn> completed at <time>`.
 - Journal: at least two steps of the turn, each with `<QB_LOGIN_SUB>`, `<VENDOR_SUB>` and
