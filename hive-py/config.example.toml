@@ -238,6 +238,11 @@ text = "You have been waiting for a command for {minutes} minutes: {command}\nAr
 # 0 = off. A head of the popen launcher ends only when its process is gone.
 quiet_s = 1200
 
+[head_isolation]
+# Heads of cards not created --privileged run with no_new_privs (no sudo) under a Landlock ruleset that refuses listing
+# `workspaces` beyond their own card. tick and daemon refuse to start without Landlock; false runs every head without it.
+enabled = true
+
 [resources]
 enabled = true
 max_local_runs = 5         # all heads + scripts + detached acceptance checks together, urgent runs aside

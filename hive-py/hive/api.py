@@ -237,6 +237,10 @@ def empty_acceptance(command):
                      ['[', '-s', 'REPORT.md', ']'], ['[', '-s', './REPORT.md', ']'])
 
 
+# The creators besides the owner (config owner_actor) that may create a privileged card.
+PRIVILEGED_CREATORS = ('secretary',)
+
+
 def owner_card(card):
     return card['card_class'] == 'owner_task'
 
@@ -392,12 +396,14 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
            assignee=None, on_unavailable='wait', executors=(), every=None, max_runs=None, until=None,
            overlap=None, model=None, effort=None, cfg=None, panel=None, executor=None,
            cron=None, tz=None, misfire=None, start_window=None, script=None, script_timeout=None, deliver=None, gate_timeout=None,
-           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False, via=None):
+           card_class=None, owner_visible=None, followup_of=None, tag=None, reminder=None, urgent=False, via=None,
+           privileged=False):
     """Return (card_id, created), inserting a validated card and its initial dependency or schedule waits atomically.
     A model pin resolves vendor and effort from cfg (or the loaded config); assignee alone uses executors.
     An external executor must be configured under [executors.*] in cfg and excludes every head pin.
     A `reminder` text makes a reminder: no head, due at not_before or each period of its schedule.
     `urgent` admits a one-off owner_task head card on the urgent lane; whoever may set it is decided before the hive.
+    `privileged` runs the card's heads without head isolation (hive/isolate.py); only the owner or the secretary sets it.
     Idempotency is decided by the UNIQUE key inside the transaction."""
     if isinstance(blocked_by, str) or not isinstance(blocked_by, (list, tuple)):
         raise CardError('blocked_by must be a list or tuple of card ids')
@@ -509,6 +515,15 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
                    or executor is not None):
         raise CardError('urgent applies only to an owner_task card run by a head: no epic, series, script, reminder '
                         'or external executor')
+    if not isinstance(privileged, bool):
+        raise CardError('privileged must be a boolean')
+    if privileged:
+        cfg = store.load_config() if cfg is None else cfg
+        if created_by.strip() not in PRIVILEGED_CREATORS + (cfg['owner_actor'],):
+            raise CardError(f"privileged is set only by the secretary or {cfg['owner_actor']}, not {created_by.strip()!r}")
+        if kind == 'epic' or script is not None or reminder is not None or executor is not None:
+            raise CardError('privileged applies only to a card run by heads: no epic, script, reminder or external '
+                            'executor')
     if owner_visible is None:
         owner_visible = card_class == 'owner_task'
     if not isinstance(owner_visible, bool):
@@ -532,7 +547,8 @@ def create(conn, *, title, goal, acceptance=None, step, source, created_by, revi
                   idem_key=idem_key, priority=int(priority) if priority is not None else (100 if card_class == 'owner_task' and kind == 'task' else 0), assignee=assignee, on_unavailable=on_unavailable,
                   model=model, effort=effort, panel=json.dumps(members) if members is not None else None,
                   executor=executor, script=script, script_timeout=script_timeout, gate_timeout=gate_timeout,
-                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent), via=via)
+                  deliver=deliver or 'owner-inbox', tag=tag, reminder=reminder, urgent=int(urgent), via=via,
+                  privileged=int(privileged))
     with store.tx(conn):
         cid, created = insert_card(conn, card_id or 'h_' + secrets.token_hex(4), fields, blocked_by, parent, optional, now)
         if created and followup_of is not None:
@@ -1062,7 +1078,7 @@ def listing(conn, states=None, limit=200):
 DONE_WINDOW_S = 2 * 86400
 BOARD_COLUMNS = ('in_progress', 'waiting', 'done')
 BOARD_FIELDS = ('id', 'title', 'kind', 'card_class', 'state', 'step', 'round', 'priority', 'tag', 'parent',
-                'followup_of', 'created_at', 'updated_at')
+                'followup_of', 'created_at', 'updated_at', 'privileged')
 
 
 # The cards on the board or in the archive, parent and followup_of with them, in queue order. The ids come from the

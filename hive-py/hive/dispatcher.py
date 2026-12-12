@@ -478,7 +478,7 @@ class Dispatcher:
                                     'deny_tools', 'body', 'step', 'review', 'task_type', 'source', 'created_by',
                                     'priority', 'assignee', 'on_unavailable', 'model', 'effort', 'panel', 'executor',
                                     'script', 'script_timeout', 'deliver', 'gate_timeout', 'owner_visible', 'tag',
-                                    'reminder', 'via')}
+                                    'reminder', 'via', 'privileged')}
         fields.update(card_class='series_run', kind='task', lane=api.KINDS['task'], idem_key=f"series:{s['id']}:{period}", not_before=start,
                       series_period=period, urgent=0)
         if s['series_start_window'] is not None:
@@ -2269,6 +2269,9 @@ class Dispatcher:
                 w = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND round=? AND role='worker' ORDER BY id DESC", (c['id'], c['round'])).fetchone()
                 g = self.conn.execute('SELECT * FROM gates WHERE card_id=? AND round=?', (c['id'], c['round'])).fetchone()
                 prompt = heads.reviewer_prompt(cur, round_no, w['report'] if w else '', g or {'exit_code': None, 'output': ''})
+            isolation = self.head_isolation(cur)
+            if isolation is not None:
+                prompt += f'\n\n{heads.NO_ROOT_NOTE}'
             bypass = self.urgent_bypass(self.active_runs(cur['lane']), lane.slots) if urgent else None
             try:
                 rcur = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,status,started_at,run_dir,member,report_file)
@@ -2310,7 +2313,8 @@ class Dispatcher:
                'env_files': heads.via_env_files(self.cfg, c['via']), 'prompt': prompt,
                'vendor': vendor, 'role': role,
                'report_file': report_file, 'live_input': live_input,
-               'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools'])}
+               'model': head['model'], 'effort': head['effort'], 'deny_tools': json.loads(c['deny_tools']),
+               'isolation': isolation, 'privileged': bool(cur['privileged'])}
         (run_dir / 'job.json').write_text(json.dumps(job))
         os.chmod(run_dir / 'job.json', 0o600)
         try:
@@ -2321,6 +2325,14 @@ class Dispatcher:
                                   (self.clock(), f'{type(e).__name__}: {e}', rid))
             return rid
         return rid
+
+    def head_isolation(self, card):
+        """The `isolation` of a head job of `card` for the runner's exec shim (hive/isolate.py): the workspaces root and
+        the card's own directory; None for a privileged card or with [head_isolation] enabled = false."""
+        if card['privileged'] or not self.cfg['head_isolation']['enabled']:
+            return None
+        root = Path(self.cfg['workspaces'])
+        return {'root': str(root), 'own': str(root / card['id'])}
 
     def head_vendors(self, c, role, member):
         """The vendors the pick of this head may choose once no budget, cooldown or limit stands in the way."""

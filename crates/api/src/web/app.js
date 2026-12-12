@@ -410,6 +410,7 @@
       reason ? h('p.bcard-reason.small.muted', { text: reason, title: reason }) : null,
       waitsFor ? h('p.bcard-reason.small.muted', { text: waitsFor }) : null,
       time ? h('p.bcard-time.small', { text: time }) : null,
+      card.privileged === true ? h('p.bcard-label', { text: t('board_privileged') }) : null,
       h('p.bcard-meta.small.muted', { text: meta }));
   }
 

@@ -678,6 +678,9 @@ fn entry(card: &Value, column: &str, now: i64, local: &dyn Fn(i64) -> String) ->
         out.insert("since_local".into(), json!(local(at)));
         out.insert("for_s".into(), json!((now - at).max(0)));
     }
+    if card["privileged"].as_i64() == Some(1) {
+        out.insert("privileged".into(), json!(true));
+    }
     if column == "done"
         && let Some(at) = int(&card["finished_at"])
     {
@@ -1340,6 +1343,16 @@ mod tests {
         assert_eq!(done["finished_local"], "T990");
         assert_eq!(done["took_s"], 980);
         assert!(done.get("for_s").is_none());
+    }
+
+    #[test]
+    fn a_privileged_card_carries_its_label_and_another_none() {
+        let mut snap = snapshot();
+        snap["columns"]["in_progress"][0]["privileged"] = json!(1);
+        snap["columns"]["in_progress"][1]["privileged"] = json!(0);
+        let board = columns(&snap, 1000, &local);
+        assert_eq!(board["columns"][1]["cards"][0]["privileged"], true);
+        assert!(board["columns"][3]["cards"][0].get("privileged").is_none());
     }
 
     #[test]

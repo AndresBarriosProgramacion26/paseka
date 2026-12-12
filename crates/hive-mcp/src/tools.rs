@@ -356,6 +356,9 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
     if input.via.is_some() && input.reminder.is_some() {
         return refuse("via applies only to a card run by a head: no reminder");
     }
+    if input.privileged == Some(true) && input.reminder.is_some() {
+        return refuse("privileged applies only to a card run by a head: no reminder");
+    }
     if let Some(text) = &input.reminder {
         reminder_text("reminder", text)?;
         if input.accept_review.is_some()
@@ -843,6 +846,9 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
             }
             if let Some(via) = &c.via {
                 args.push(flag("via", via));
+            }
+            if c.privileged == Some(true) {
+                args.push("--privileged".into());
             }
             if settings.hold || c.hold == Some(true) {
                 args.push("--hold".into());
@@ -1606,6 +1612,7 @@ fn create_schema() -> Value {
             "kind": {"type": "string", "description": "Card class (`--kind`); default `owner_task`. Leave it out with `every` or `cron`: a series is `series_run`.", "enum": ["owner_task", "system", "followup"]},
             "review": {"type": "boolean", "description": "Independent review by the other vendor (`--review`). Off by default; only `review: true` turns it on, never `accept_review`, `kind` or `step`. Set it for code cards (pull requests, code changes) first, for complex research that needs a second check, and for anything else the author decides to review; small errands (look, switch, check a status) go without."},
             "urgent": {"type": "boolean", "description": "The owner waits for this result now (`--urgent`): the card runs on the hive's urgent lane, first in its queue and past its IO gate, in a free head slot or in the hive's urgent headroom above its concurrency, which ordinary cards never use. Only for a card of the owner's own request on the main chat; the engine refuses it on any other turn (ADR-0103). Only with kind `owner_task` (the default) and a head: not with `every`, `cron` or `reminder`."},
+            "privileged": {"type": "boolean", "description": "Run the card's heads without the hive's head isolation (`--privileged`), so they may `sudo` and list every card's workspace. Default false. Set only at create and only by the owner or the secretary; not with `reminder`."},
             "via": {"type": "string", "description": "The card's own access path of its heads (`--via`), a name the hive's config defines under `[via.<name>]`, such as a paid API key through the gateway: its heads run only on that path and never fall back to the plain subscription or another vendor (ADR-0157). Only when the owner asks for it for this card; the hive refuses a name its config does not define. Not with `reminder`.", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
             "hold": {"type": "boolean", "description": "Park the card until the owner runs `hive.py release`. Not with `not_before`, `every` or `cron`."},
             "owner_visible": {"type": "boolean", "description": "Notify the owner about the result; default by class. A series (`series_run`) reports only news unless this is true."},
@@ -1630,7 +1637,7 @@ fn create_schema() -> Value {
 fn description(name: &str) -> &'static str {
     match name {
         "hive_create" => {
-            "Delegate a task to the hive: create a card that a hive head carries out; its result comes back to you through the owner inbox. Give exactly one of `acceptance` (a bash check, exit 0 = done) and `accept_review` (criteria a judge checks the report against). The hive is also the scheduler. A reminder (\"remind me tomorrow at 9\") is one card with `reminder` the exact text the owner gets, `not_before` set to that time with its offset, such as `2026-11-27T09:00:00+03:00`, and `acceptance` `true`; no head runs, and at that time you get a `reminder_due` event to send it with `hive_reminder`. A watch (\"check every 15 minutes until evening\") is a series: `every` `15m` with `until` the evening's time (or `max_runs`), or `cron` such as `*/15 9-18 * * *` with `tz` such as `Europe/Moscow`; leave `kind` out. A series reports only news (a result line `RESULT: ... [NEWS]`) unless `owner_visible` is true; its own card waits in state `blocked` and makes one card per period, and `hive_cancel` on it ends the series. Set `urgent` only when the owner, in this turn on the main chat, waits for the result now: it runs ahead of and above the other cards. Answers the card id, its state and class."
+            "Delegate a task to the hive: create a card that a hive head carries out; its result comes back to you through the owner inbox. Give exactly one of `acceptance` (a bash check, exit 0 = done) and `accept_review` (criteria a judge checks the report against). Hive heads run isolated (no_new_privs): they cannot `sudo` and report a command that needs root as a blocker; when the owner asks for root on a card, create it with `privileged` true. The hive is also the scheduler. A reminder (\"remind me tomorrow at 9\") is one card with `reminder` the exact text the owner gets, `not_before` set to that time with its offset, such as `2026-11-27T09:00:00+03:00`, and `acceptance` `true`; no head runs, and at that time you get a `reminder_due` event to send it with `hive_reminder`. A watch (\"check every 15 minutes until evening\") is a series: `every` `15m` with `until` the evening's time (or `max_runs`), or `cron` such as `*/15 9-18 * * *` with `tz` such as `Europe/Moscow`; leave `kind` out. A series reports only news (a result line `RESULT: ... [NEWS]`) unless `owner_visible` is true; its own card waits in state `blocked` and makes one card per period, and `hive_cancel` on it ends the series. Set `urgent` only when the owner, in this turn on the main chat, waits for the result now: it runs ahead of and above the other cards. Answers the card id, its state and class."
         }
         "hive_list" => {
             "List hive cards, newest first: optionally of one state or class, the children of an epic, the followups of a card, the cards an actor created, those on the board or hidden from it (series runs, schedule rules), and with a text in the title or goal. Use it before `hive_create` to find a card the new one would duplicate."
@@ -1832,6 +1839,19 @@ mod tests {
             "not_before": "2026-11-27T09:00:00Z"}));
         reminder["via"] = json!("paid_key");
         assert!(refused("hive_create", &reminder).starts_with("via applies only"));
+    }
+
+    #[test]
+    fn privileged_true_becomes_the_privileged_flag_and_is_refused_on_a_reminder() {
+        let privileged = args_of("hive_create", &with(&json!({"privileged": true})), false);
+        assert!(privileged.contains(&"--privileged".to_owned()));
+        for plain in [with(&json!({"privileged": false})), base()] {
+            assert!(!args_of("hive_create", &plain, false).contains(&"--privileged".to_owned()));
+        }
+        let mut reminder = with(&json!({"reminder": "r", "acceptance": "true",
+            "not_before": "2026-11-27T09:00:00Z"}));
+        reminder["privileged"] = json!(true);
+        assert!(refused("hive_create", &reminder).starts_with("privileged applies only"));
     }
 
     #[test]
