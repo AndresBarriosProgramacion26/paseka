@@ -243,7 +243,8 @@ never reads it; without that gateway config the line says the credential was not
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+hive, is a `FAIL` naming the install to run; ADR-0158) and its services run that release (an
+`ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
 asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the
@@ -431,8 +432,15 @@ release's schema. The store changes only additively, so the dispatcher still run
 it until its restart. A store made before v0.1.0-alpha.9 is refused naming the file: run
 v0.1.0-alpha.9's `paseka-hive migrate` on it first, or remove it to start a new store. A refused
 config or store fails the install with one `install.sh: hive: ...` line before any file in use
-changes. Then it points `current` at the new release, `previous` at the old one, and the bootstrap
-script restarts `paseka-hive.service`.
-`paseka doctor`'s `hive` line says which release runs. Clients of the hive name the command, not a path into a release:
+changes. Then it points `current` at the new release and `previous` at the old one, and removes
+each other release unless a live process still runs from it. The bootstrap script takes that switch
+as a change and only then restarts the enabled services, so the dispatcher `paseka-hive.service`
+starts from the new `current` and the hive's tools `paseka-hive-mcp.service` from the installed
+binary. The timers of the steward and the rotation are not restarted: each start of their services
+runs `~/.local/bin/paseka-hive`, which resolves through `current`, and a run under way at the switch
+ends on the old release, kept as `previous`. A head ends on the release it started from.
+`paseka doctor`'s `hive` line says which release is current; while `paseka-hive.service` still
+runs another release, or `paseka-hive-mcp.service` a binary no longer installed, an `ok rollout`
+line names the unit, its release, the current one and the `systemctl --user restart` to run. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.

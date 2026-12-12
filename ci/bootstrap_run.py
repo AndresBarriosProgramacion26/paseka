@@ -62,7 +62,10 @@ removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a plugin file and then a unit file that ``install.manifest`` lists and the release
 no longer ships removed and named by a rerun, which restarts the units, after a reload of the user
-manager for the unit file, a corrupted archive refused before any write, a repository without a release
+manager for the unit file, a rerun from a release whose hive has another build identity restarting
+the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` among them, once
+``install.sh`` pointed ``hive/current`` at it, and a rerun of that release restarting none, a
+corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
 ``paseka-backup`` among them, through the install record, the units, and the plugin files of
 ``install.manifest`` with the manifest, and keeping an edited plugin file, named, a file of the
@@ -182,7 +185,8 @@ from garden_run import spawn
 from inbox_load import Failure, call, stop
 from litestream_pin import GITHUB_PATH as LITESTREAM_PATH
 from litestream_pin import tarball as litestream_tarball
-from install_run import BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, path_without, snapshot
+from install_run import (BINS, HIVE, HIVE_LINK, UNIT_DIR, hive_config, hive_identity, hive_release,
+                         path_without, snapshot)
 from status_run import Failure as RequestCut
 from status_run import read_target
 from tg_idle import TOKEN as BOT_TOKEN
@@ -404,7 +408,14 @@ class Run:
         self.tools.mkdir()
         self.log = work / "systemctl.log"
         systemctl = self.tools / "systemctl"
-        systemctl.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n', encoding="utf-8")
+        # With SYSTEMCTL_HIVE set, each call also logs where that link (hive/current) points then.
+        systemctl.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "${SYSTEMCTL_HIVE:-}" ]; then\n'
+            '  printf \'%s at %s\\n\' "$*" "$(readlink "$SYSTEMCTL_HIVE")" >> "$SYSTEMCTL_LOG"\n'
+            'else\n'
+            '  printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n'
+            'fi\n', encoding="utf-8")
         systemctl.chmod(0o755)
         # No claude either: profile full runs Claude Code's installer when none is there.
         self.path = path_without(work / "path", (*BACKUP_TOOLS, "claude"), os.environ["PATH"])
@@ -1269,6 +1280,38 @@ def run(release: Path, work: Path) -> bool:
         return ("a rerun removes and names a file of install.manifest the release no longer ships, "
                 "a change: " + "; ".join(steps))
 
+    def hive_switched() -> str:
+        """A rerun whose release switches hive/current restarts the enabled services, the hive's
+        dispatcher and tools among them, after install.sh switched it; a rerun of that release
+        restarts none."""
+        current = home / HIVE / "current"
+        logged = {"SYSTEMCTL_HIVE": str(current)}
+        hive_services = ("paseka-hive.service", "paseka-hive-mcp.service")
+        steps = []
+        installed = hive_identity(release)
+        for identity in (f"{installed}.next", installed):
+            tree = release if identity == installed else hive_release(
+                release, work / f"release-{identity}", identity)
+            calls = len(bootstrap.calls())
+            done = bootstrap(home, ("--release-dir", str(tree)), env=logged)
+            ok(done)
+            switched = [x for x in done.stdout.splitlines()
+                        if x.startswith(f"switched the hive {current} to {identity}, previous ")]
+            want = [f"--user restart {' '.join(FULL_SERVICES)} at releases/{identity}"]
+            called = new_calls(calls)
+            restarted = called[0].split() if len(called) == 1 else []
+            if len(switched) != 1 or called != want or not all(u in restarted for u in hive_services):
+                raise Failure(f"switching the hive to {identity}: systemctl calls "
+                              f"{new_calls(calls)}, want {want}: {done.stdout[-800:]}")
+            calls = len(bootstrap.calls())
+            done = bootstrap(home, ("--release-dir", str(tree)), env=logged)
+            ok(done)
+            if "nothing changed" not in done.stdout or new_calls(calls):
+                raise Failure(f"a rerun of the hive {identity} called {new_calls(calls)}: "
+                              f"{done.stdout[-800:]}")
+            steps.append(f"{switched[0]!r}, then {want}; a rerun of it: no call")
+        return "; ".join(steps)
+
     def again() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), *answers))
@@ -1696,6 +1739,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap takes install.sh's removed files as a change", removed),
+            check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),
             check("bootstrap no release", no_release),
             check("bootstrap uninstall", uninstall),

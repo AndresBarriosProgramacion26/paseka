@@ -30,7 +30,8 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    and no answer, as the owner reruns the install command.
 4. One line per check after it: the token, the owner, the bot's name and the qb sign-in kept,
    every key of ``paseka.toml`` kept, each record of step 2 read through the new daemons, every
-   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0, qb's config of
+   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0, doctor with no
+   ``ok rollout`` line (no hive service left on the release before), qb's config of
    ``TAG``, untouched but for the login's ``base_url``, replaced with this checkout's templates
    filled with the host's values and its sha256 recorded, the engine stopped before qb restarted
    and started after it, and a new owner turn answered.
@@ -1186,6 +1187,13 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
     def doctor_after() -> str:
         return doctor(120)
 
+    def hive_rollout() -> str:
+        done = paseka("doctor")
+        stale = [x for x in done.stdout.splitlines() if x.startswith("ok rollout: ")]
+        if stale:
+            raise Failure(f"a hive service still runs another release: {stale}")
+        return "no ok rollout line: the hive's services run the release the upgrade made current"
+
     def status() -> str:
         done = paseka("status")
         if done.returncode != 0:
@@ -1273,6 +1281,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
     checks = [("upgrade: bootstrap.sh of this checkout", ran),
               ("upgrade: every unit of the install active", units),
               ("upgrade: paseka doctor", doctor_after),
+              ("upgrade: hive services on the new release", hive_rollout),
               ("upgrade: paseka status", status),
               ("upgrade: token, owner and bot name kept", owner),
               ("upgrade: qb sign-in kept", sign_in),
