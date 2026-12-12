@@ -5,6 +5,21 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 1.1.0
+- A view gains sub-tabs and the component `cards` (additive, ADR-0130 section 13). `View` gains
+  the optional `tabs`, 2 to 6 `ViewTab`s of `id` and `title`; `Component` gains the optional
+  `tab`, the id of the sub-tab it shows under (without it, above the sub-tabs, on each).
+  `ComponentType` gains `cards`: a grid of compact cards, one per `CardItem` of its tool's
+  answer, in the answer's order. A `CardItem` has `title` and the optional `mark` (its one or
+  two letter logo), `chip` (its status), `progress` (`CardProgress`, `value` of `max`),
+  `badges`, `due` (each a `CardLabel` of `text` and `Tone` `good`, `warn`, `bad` or
+  `neutral`), `urgent`, `archived` (kept in a folded archive after the grid), and, opened by a
+  tap, `steps` (`CardStep` of `text`, `url`, `tone`), `checks` (`CardCheck` of `text` and
+  `done`, `null` when not known) and `facts` (`CardFact` of `label` and `value`), with `url`
+  and `copy` as on a list item. The item may carry other keys of its plugin. A view using
+  `tabs` or `cards` needs a host of 1.1.0: declare `contract = "1.1.0"`. No existing field
+  changes meaning.
+
 ## C9 0.32.2
 - Description of `night.judge_max_usd`: it bounds stage d's judge, and separately stage e's and
   `merge-pass`'s judge of entity merges (ADR-0178), each counted apart. Description only: the
