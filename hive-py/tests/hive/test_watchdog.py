@@ -156,8 +156,17 @@ def nudged_three_times(h):
             f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
 
 
+def reviewer_nudged_three_times(h):
+    cid = running(h.conn, 'synthetic card in review')
+    h.conn.execute("UPDATE cards SET state='review', version=version+1 WHERE id=?", (cid,))
+    nudge(h.conn, cid, 41, 41, 41)
+    return (START, f'wait_nudge_repeat:{cid}:41', {'card': cid, 'pid': 41, 'nudges': 3, 'waited_s': 1500.0},
+            f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
+
+
 @pytest.mark.parametrize('arrange', [stalled_queue, vendor_cooling_down, qb_near_its_limit, three_superseded,
-                                     unread_escalation, refused_token_refresh, nudged_three_times])
+                                     unread_escalation, refused_token_refresh, nudged_three_times,
+                                     reviewer_nudged_three_times])
 def test_each_condition_fires_exactly_one_watchdog_alert(hive, tmp_path, arrange):
     at, key, facts, text = arrange(hive)
     condition = key.split(':')[0]

@@ -19,9 +19,11 @@ COMMAND_CHARS = 300   # the command line in a nudge, redacted by the probe
 CHECK_S = 60          # the dispatcher probes the heads' processes at most this often
 HELPER_S = 30         # a child started this close to its head process is the vendor CLI's own helper
 
-ACTIVE_WORKERS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
-                    WHERE c.state='running' AND c.panel IS NULL AND r.role='worker' AND r.round=c.round
-                    AND r.status='running' AND r.unit IS NOT NULL AND r.vendor IS NOT c.executor AND r.started_at<=?"""
+# Every head head_liveness exempts while it waits: a worker or panel member of a running card, a card's reviewer.
+NUDGE_RUNS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
+                WHERE ((c.state='running' AND r.role='worker') OR (c.state='review' AND r.role='reviewer'))
+                AND r.round=c.round AND r.status='running' AND r.unit IS NOT NULL AND r.vendor IS NOT c.executor
+                AND r.started_at<=?"""
 
 # A turn card's running turn: the engine runs it, so it has no unit to probe; the turn is the command it waits on.
 ACTIVE_TURNS = """SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id

@@ -65,10 +65,11 @@ A head can sit for an hour in one command that will never end (a wait loop whose
 true, a hung process) while nothing in the hive notices. The dispatcher's insurance is a nudge, not a stop
 (`hive/wait_nudge.py`, `Dispatcher.nudge_waits`):
 
-- At most once a minute (`wait_nudge.CHECK_S`) the dispatcher reads the cgroup and `/proc` of every running worker
-  unit, the same view `hive.py inspect` shows under `waiting_on`, and takes the command the head has run longest
-  (`wait_nudge.longest`): a descendant of the head process, neither the runner nor a helper the vendor CLI started
-  with itself. It does not look at what the command is or what it waits for.
+- At most once a minute (`wait_nudge.CHECK_S`) the dispatcher reads the cgroup and `/proc` of the unit of every head
+  run of the current round (`wait_nudge.NUDGE_RUNS`): a worker or panel member of a running card, the reviewer of a
+  card in review. It reads the same view `hive.py inspect` shows under `waiting_on` and takes the command the head
+  has run longest (`wait_nudge.longest`): a descendant of the head process, neither the runner nor a helper the
+  vendor CLI started with itself. It does not look at what the command is or what it waits for.
 - When that command has run `[head_wait_nudge] interval_s` (default 1200) or longer, the dispatcher journals
   `wait_nudge` on the card: run, pid, command line (redacted, cut), how long it ran, `count`, whether the run has a
   live channel, `silent`, and the text, the config's `text` with `{minutes}`, `{command}` and `{silence}` filled in.

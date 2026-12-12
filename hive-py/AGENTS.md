@@ -276,14 +276,14 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    3, ended instances cancelled as superseded), `escalation_unread:<id>` (`escalations_command`'s JSON list of
    `{"id", "created_at", "read"}`, unread `escalation_age_s`, 1800), `bridge_token_refused` (a line of
    `journal_command --unit=<bridge_unit> --since=@T --output=json --no-pager --quiet` within `bridge_window_s`
-   matching `bridge_pattern`), `wait_on_finished:<card>:pr:<n>` or `:run:<id>` (a running card's active worker head,
+   matching `bridge_pattern`), `wait_on_finished:<card>:pr:<n>` or `:run:<id>` (a running or review card's active head,
    or a unit its command lines name, has run a command `finished_wait_s`, 600, or longer that waits on a pull request
    merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago; read
    through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
    `inspect.MAX_PULLS` lookups per card; a command without `--repo` is looked up with the explicit `--repo` of its
    cwd's GitHub origin, else of the card workspace's only GitHub repository (`inspect.default_repo`); a failed lookup
    skips that card only: a `skipped` entry, not an error) and
-   `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running card
+   `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running or review card
    whose head waits on no pull request or workflow run that is still pending; once per card and pid);
 3. publishes its own unpublished outbox rows through the delivery adapter.
 

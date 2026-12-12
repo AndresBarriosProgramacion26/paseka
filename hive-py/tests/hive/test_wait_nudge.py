@@ -171,6 +171,23 @@ def test_the_nudge_says_whether_the_command_was_silent_in_the_last_interval(env,
     assert f'In the last 20 minutes {said}.' in n['text']
 
 
+def test_a_reviewer_blocked_on_a_silent_command_is_nudged_every_interval_and_never_stopped(env, tmp_path):
+    cfg, conn, d, clock, cid, rid = setup(env, tmp_path, age=0, argv=('sleep', '3600'))
+    conn.execute("UPDATE runs SET role='reviewer' WHERE id=?", (rid,))
+    conn.execute("UPDATE cards SET state='review' WHERE id=?", (cid,))
+    stopped = []
+    d.stop_unit = lambda r: stopped.append(r['id'])
+    up = UPTIME
+    for _ in range(65):                               # 3900 s: past three quiet windows
+        up = later(d, clock, tmp_path, 60, up)
+        d.stop_quiet_heads()
+        d.nudge_waits()
+    assert [(n['run'], n['count'], n['silent']) for n in nudges(conn, cid)] == [(rid, 1, True), (rid, 2, True),
+                                                                                (rid, 3, True)]
+    assert (events_of(conn, cid, 'head_quiet'), events_of(conn, cid, 'run_reaped'), stopped) == ([], [], [])
+    assert conn.execute('SELECT status FROM runs WHERE id=?', (rid,)).fetchone()['status'] == 'running'
+
+
 def test_a_custom_text_without_the_silence_placeholder_and_a_command_without_a_record(env, tmp_path):
     cfg, conn, d, clock, cid, rid = setup(env, tmp_path, age=1300)
     cfg['head_wait_nudge'] = wait_nudge.config({'head_wait_nudge': {'text': 'Waiting {minutes} min on {command}?'}})
