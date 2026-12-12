@@ -440,17 +440,19 @@ impl Live {
         })
     }
 
-    /// The end of a turn whose next request does not end in a user message: the tail and the
-    /// cache boundary on the block before it need one.
-    fn unsendable(&self) -> Option<Ended> {
+    /// The step of the next request, sent as `request_id`; the end of the turn instead when that
+    /// request does not end in a user message, which the tail and the cache boundary on the
+    /// block before it need.
+    fn begin(&mut self, request_id: String) -> Result<Step, Ended> {
+        self.request.request_id = request_id;
         let sent = self.sent();
-        let user = sent.messages.last().is_some_and(|m| m.role == Role::User);
-        (!user).then(|| {
-            Ended::Unsendable(format!(
-                "step {}: the request does not end in a user message, so it was not sent",
-                sent.request_id
-            ))
-        })
+        if sent.messages.last().is_some_and(|m| m.role == Role::User) {
+            return Ok(Step::new(sent.request_id.clone()));
+        }
+        Err(Ended::Unsendable(format!(
+            "step {}: the request does not end in a user message, so it was not sent",
+            sent.request_id
+        )))
     }
 
     /// The kept messages after the history.
@@ -568,24 +570,15 @@ impl Agent<'_> {
                 Ok(false) => {}
                 Err(ended) => break ended,
             }
-            live.request.request_id = request_id(steps.len());
-            if let Some(ended) = live.unsendable() {
-                break ended;
-            }
-            let mut step = Step::new(live.request.request_id.clone());
-            let reply = self.answer(
-                &live.sent(),
-                live.tail.as_ref(),
-                &live.unsigned,
-                interrupt,
-                sleeper,
-                &mut step,
-            );
+            let mut step = match live.begin(request_id(steps.len())) {
+                Ok(step) => step,
+                Err(ended) => break ended,
+            };
             let Reply {
                 mut message,
                 calls,
                 reason,
-            } = match reply {
+            } = match self.send(&live, interrupt, sleeper, &mut step) {
                 Ok(reply) => reply,
                 Err(ended) => {
                     steps.push(step);
@@ -968,6 +961,18 @@ impl Agent<'_> {
             role: Role::User,
             content: results,
         }
+    }
+
+    /// [`Agent::answer`] for the next request of `live`.
+    fn send(
+        &self,
+        live: &Live,
+        interrupt: &Interrupt,
+        sleeper: &mut dyn Sleeper,
+        step: &mut Step,
+    ) -> Result<Reply, Ended> {
+        let tail = live.tail.as_ref();
+        self.answer(&live.sent(), tail, &live.unsigned, interrupt, sleeper, step)
     }
 
     /// One step: the turn, its `tail` sent after its messages, sent again up to

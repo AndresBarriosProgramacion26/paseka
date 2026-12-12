@@ -1507,10 +1507,8 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     assert_eq!(stored.system_prompt.as_deref(), Some(sent[2].as_str()));
 
     let first = last_user_texts(&fake, 0);
-    let [input, context] = &first[..] else {
-        panic!("{first:?}")
-    };
-    assert_eq!(input, "When is Anna's birthday?");
+    assert_eq!(first[..1], ["When is Anna's birthday?"], "{first:?}");
+    let context = &first[1];
     assert!(context.starts_with("<memory-context>\n"), "{context}");
     assert!(
         context.ends_with(
@@ -1518,16 +1516,12 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
         ),
         "{context}"
     );
-    assert!(
-        !last_user_texts(&fake, 1)
+    let recalled = |n: usize| {
+        last_user_texts(&fake, n)
             .concat()
             .contains("<memory-context>")
-    );
-    assert!(
-        last_user_texts(&fake, 2)
-            .concat()
-            .contains("<memory-context>")
-    );
+    };
+    assert_eq!((recalled(1), recalled(2)), (false, true));
     let asked: Vec<Value> = garden
         .requests()
         .iter()
