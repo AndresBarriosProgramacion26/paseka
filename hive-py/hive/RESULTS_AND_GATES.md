@@ -155,6 +155,10 @@ processes (pids and command lines) and `gate_passed`; a stop that could not be q
 `process_stop_failed` event with the error instead, and the gate tries again. When the
 dispatcher handles a run's exit record while the unit's `cgroup.procs` lists other processes:
 
+- a run that ended on a vendor error (a provider failure, or a non-zero exit after an error terminal
+  event; `AGENTS.md`, Provider failures), whatever its report: the unit is stopped (`gate_passed` null)
+  and the run is handled as a provider failure or a failed exit, a failed round getting the run's break
+  context as feedback; such a head never hands its work off;
 - a report with a `RESULT:` first line: the unit is stopped (`gate_passed` null) and the round
   goes on as if none were left: exit 0 to the gate, any other exit to the retry path;
 - no `RESULT:` first line and exit 0: the card goes on to its gate, which reads the leftovers
