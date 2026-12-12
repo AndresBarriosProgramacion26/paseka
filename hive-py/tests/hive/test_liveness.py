@@ -3,13 +3,14 @@ wait on processes a head left running."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from test_fake_inbox import C1, violations
-from test_hive import env, fake_time, mk, record_spawns  # noqa: F401
+from test_hive import env, fake_time, mk, record_spawns, run_heads_inline, tick_until_terminal, workers  # noqa: F401
 from hive import api, liveness, runner, store
 from hive.dispatcher import Dispatcher
 
@@ -566,6 +567,49 @@ def test_failed_exit_waits_only_when_the_head_handed_off(world, report, waits):
     assert (card['wait_reason'] == 'process') is waits
     assert d.stopped == ([] if waits else [run['unit']])
     assert len(kinds_of(card, 'process_stopped')) == (0 if waits else 1)
+
+
+@pytest.mark.parametrize('token,failure', [('[poisoned]', 'session_poisoned'), ('[errorend]', None)])
+def test_a_head_that_died_on_a_vendor_error_is_no_hand_off_and_its_leftovers_are_stopped(env, tmp_path, token, failure):
+    cfg, conn, d = env
+    cfg['vendors']['codex']['disabled'] = True
+    run_heads_inline(cfg, d)
+    inline = d.spawn
+    d.cgroup_root = tmp_path / 'cgroup'
+    manager(d.cgroup_root)
+    left, stopped = [], []
+
+    def spawn(run_id, workdir):
+        """The fake head's child stays in the unit the popen launcher does not give it."""
+        inline(run_id, workdir)
+        pidfile = Path(workdir) / 'leftover.pid'
+        if pidfile.is_file():
+            left.append(int(pidfile.read_text()))
+            pidfile.unlink()
+            unit = f'hive-run-{run_id}'
+            conn.execute('UPDATE runs SET unit=? WHERE id=?', (unit, run_id))
+            start_unit(d.cgroup_root, unit)
+            hold(d.cgroup_root, d.proc_root, unit, left, {})
+
+    def stop(r):
+        stopped.append(r['unit'])
+        os.kill(left[0], signal.SIGKILL)
+    d.spawn, d.stop_unit = spawn, stop
+    cid = mk(conn, f'[ok] {token} [leftover] head dies with a child running')
+    try:
+        assert tick_until_terminal(d, conn, cid) == 'done'
+    finally:
+        if not stopped and left:
+            os.kill(left[0], signal.SIGKILL)
+    card = api.get(conn, cid)
+    first, second = workers(card)
+    assert (first['provider_failure'], first['exit_code'], first['report'].startswith('RESULT')) == (failure, 1, False)
+    assert stopped == [f"hive-run-{first['id']}"] and kinds_of(card, 'process_wait') == []
+    [event] = kinds_of(card, 'process_stopped')
+    assert (event['run'], event['gate_passed'], [p['pid'] for p in event['processes']]) == (first['id'], None, left)
+    assert len(kinds_of(card, 'retry')) == 1
+    assert f"Run {first['id']} (worker) ended without a result: " in second['prompt']
+    assert 'Last lines of its head.log:' in second['prompt']
 
 
 @pytest.mark.parametrize('report,handed_off', [
