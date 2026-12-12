@@ -25,6 +25,11 @@ user_file = "@STATE@/engine/brain/memories/USER.md"
 skills_dir = "@STATE@/engine/brain/skills"
 terminal_output = "@STATE@/engine/terminal"
 events_file = "@STATE@/engine/events.ndjson"
+# The web tools web_search and web_extract on Exa; they answer once the bot has the key
+# (/secret EXA_API_KEY).
+web_helper = "@BIN@/paseka-web"
+web_base_url = "https://api.exa.ai"
+web_store = "@STATE@/engine/web"
 # The product plugins' tools (ADR-0129): the host paseka-plugins writes the bearer file at its
 # first start; `paseka plugin enable nutrition` turns a plugin on. Profile full adds the hive's
 # tools, hive, when it sets the hive up.

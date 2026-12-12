@@ -620,6 +620,40 @@ fn the_hive_passes_absent_or_of_the_binaries_release_and_fails_otherwise() {
     );
 }
 
+/// The warning of a config without `engine.web_helper`.
+const WEB_WARNING: &str = "ok web: engine.web_helper is unset, so the agent has no web_search and \
+                           web_extract; run deploy/bootstrap.sh again, which sets it, or set \
+                           engine.web_helper to the installed paseka-web";
+
+#[test]
+fn a_config_without_the_web_helper_gets_a_warning_naming_it_and_the_same_exit_code() {
+    let dir = Scratch::new();
+    let without = "[engine]\ndefault_route = \"main\"\n";
+    let with = "[engine]\ndefault_route = \"main\"\nweb_helper = \"/opt/example/bin/paseka-web\"\n";
+    assert_eq!(doctor::web(&config(&dir.0, without)), Some(ok(WEB_WARNING)));
+    assert_eq!(doctor::web(&config(&dir.0, with)), None);
+
+    let path = dir.0.join("paseka.toml");
+    fs::write(&path, without).expect("config");
+    let (code_without, stdout) = doctor_on(&dir.0, &path, None);
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|l| l.starts_with("ok web:"))
+            .collect::<Vec<_>>(),
+        [WEB_WARNING],
+        "{stdout}"
+    );
+    fs::write(&path, with).expect("config");
+    let (code_with, stdout) = doctor_on(&dir.0, &path, None);
+    assert_eq!(
+        stdout.lines().filter(|l| l.starts_with("ok web:")).count(),
+        0,
+        "{stdout}"
+    );
+    assert_eq!(code_without, code_with);
+}
+
 /// The process `pid` in the cgroup of `unit` under the fake process tree `proc`: its executable
 /// link to `exe` and its command line `args`.
 fn process(proc: &Path, pid: u32, unit: &str, exe: &str, args: &[&str]) {
