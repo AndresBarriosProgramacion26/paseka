@@ -102,14 +102,12 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
 
 ### 4. `SubmitTurnRequest.context`
 
-- Optional, at least one character. It is the context of that turn only: appended to the copy
-  of the prompt every request of the turn sends, the summary request included, and never
+- Optional, at least one character. It is the context of that turn only: part of the tail
+  message every request of the turn sends, the summary request included, and never
   journaled, never part of `prompt` and never sent on a later turn.
 - It joins the turn contexts of the engine's policies (ADR-0022) as one more `pre_llm_call`
   context: the joined context is `context`, then the policies' contexts in chain order, joined
-  with `\n\n`, and appended as `compose_user_api_content` appends it:
-  `content + "\n\n" + joined`. An input that is not one text block is sent as it is, as
-  ADR-0022 states.
+  with `\n\n`, sent as the tail message ADR-0022 describes.
 
 ### 5. Mapping to the reference
 

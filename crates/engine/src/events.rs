@@ -253,7 +253,7 @@ pub enum ErrorKind {
     Cancelled,
     /// The interrupt handle fired.
     Interrupted,
-    /// The answer broke the wire format.
+    /// The answer broke the wire format, or a request was not sent for its shape.
     Malformed,
 }
 
@@ -271,7 +271,7 @@ impl ErrorKind {
             }
             Ended::Transport(Error::Timeout) => Self::Timeout,
             Ended::Transport(Error::Io(_) | Error::Cut) => Self::GatewayUnavailable,
-            Ended::Transport(Error::Malformed(_)) => Self::Malformed,
+            Ended::Transport(Error::Malformed(_)) | Ended::Unsendable(_) => Self::Malformed,
             Ended::Transport(Error::Cancelled) => Self::Cancelled,
         })
     }

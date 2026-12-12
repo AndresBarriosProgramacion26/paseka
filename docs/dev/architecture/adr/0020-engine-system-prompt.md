@@ -119,9 +119,9 @@ Prefix rule: a request sends what stays fixed across the turns of a session befo
 changes. The system prompt is the stored text of section 1, the tools are the built-in tools in
 their fixed order followed by each MCP server's tools in the order of `engine.mcp_servers` and of
 its listing, and the history is the journal's messages as stored. The turn context of ADR-0022
-is appended only to the sent copy of the current input, so the next turn repeats the system
-text, the tools and the stored history byte for byte, and its prefix differs first at the
-previous turn's input.
+is the tail message of each request, after the cache boundary and never stored, so the next
+request repeats the system text, the tools and the previous request's messages before its tail
+byte for byte.
 
 | Behaviour | Upstream | Why |
 |---|---|---|

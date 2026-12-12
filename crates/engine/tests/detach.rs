@@ -24,8 +24,8 @@ use c6_wire::{
     turn_events,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, error_event, gateway_error, request, route, stop, text,
-    text_step, tool_step, turns, usage,
+    Answer, FakeGateway, Scratch, call, error_event, gateway_error, last_user_texts, request,
+    route, stop, text, text_step, tool_step, turns, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
@@ -1282,15 +1282,6 @@ fn to_owner(socket: &Path, prompt: &str, channel: &str) -> String {
     answer.turn.unwrap()
 }
 
-/// The input of the `n`th turn request of `fake`, with its ephemeral context.
-fn sent_input(fake: &FakeGateway, n: usize) -> String {
-    let sent = request(&turns(fake)[n]);
-    sent.messages.last().unwrap().content[0]
-        .text
-        .clone()
-        .unwrap()
-}
-
 /// Whether the `n`th turn request of `fake` carries a "now in the background" block.
 fn has_background(fake: &FakeGateway, n: usize) -> bool {
     String::from_utf8(turns(fake)[n].clone())
@@ -1355,18 +1346,22 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
         Some(TurnOutcome::Completed)
     );
 
-    let input = sent_input(&fake, 1);
+    let sent = last_user_texts(&fake, 1);
+    let [input, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(input, "ну что там");
     assert!(
-        input.starts_with(
-            "ну что там\n\n<background-now>\nNow in the background: the tasks of this \
+        context.starts_with(
+            "<background-now>\nNow in the background: the tasks of this \
              conversation that still run as hive cards. When the owner asks how they are going, \
              answer from this block, and steer a task through its card.\n\n"
         ),
-        "{input}"
+        "{context}"
     );
-    assert!(input.ends_with("\n</background-now>"), "{input}");
+    assert!(context.ends_with("\n</background-now>"), "{context}");
     let secs = row_seconds(
-        &input,
+        context,
         (
             &format!("- card {CARD}: Count the stars.; running "),
             "min",
@@ -1375,7 +1370,7 @@ fn an_owner_turn_names_the_running_detached_turn_in_its_background_block_and_no_
         ", step 1, last tool: terminal",
     );
     assert!((0..=bound).contains(&secs), "{secs} of at most {bound}");
-    assert_eq!(input.matches("\n- card ").count(), 1, "{input}");
+    assert_eq!(context.matches("\n- card ").count(), 1, "{context}");
     assert_eq!(
         (2..=5)
             .map(|n| has_background(&fake, n))
@@ -1405,13 +1400,17 @@ fn the_background_block_speaks_the_install_language() {
     fs::write(dir.path("go"), "").unwrap();
     assert_eq!(ended(s, OWNER, &long).outcome, Some(TurnOutcome::Completed));
 
-    let input = sent_input(&fake, 1);
+    let sent = last_user_texts(&fake, 1);
+    let [input, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(input, "ну что там");
     assert!(
-        input.starts_with("ну что там\n\n<background-now>\nСейчас в фоне: задачи этого разговора"),
-        "{input}"
+        context.starts_with("<background-now>\nСейчас в фоне: задачи этого разговора"),
+        "{context}"
     );
     row_seconds(
-        &input,
+        context,
         (
             &format!("- карточка {CARD}: Посчитай звёзды.; идёт "),
             "мин",
