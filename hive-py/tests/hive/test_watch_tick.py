@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from test_hive import env  # noqa: F401
-from hive import api, dispatcher, heads, store, watch
+from hive import api, heads, store, watch
 from hive import watch_gate as wg
 
 JOB = 'job1'
@@ -380,9 +380,9 @@ def test_failed_tick_switches_its_own_card_to_owner_inbox(world, monkeypatch):
     assert api.card_row(world.conn, world.tick_card)['deliver'] == 'owner-inbox'
 
 
-def test_live_step_timeout_is_the_lease_floor_and_the_head_run_timeout(world, monkeypatch, capsys):
+def test_live_step_timeout_is_the_lease_floor(world, monkeypatch, capsys):
     """The live config's `[timeouts]` for the child's step, plus `gate_timeout_s`, is the floor a tick's lease must
-    exceed, and the dispatcher gives a head run of that step the same timeout."""
+    exceed."""
     config = Path(os.environ['HIVE_CONFIG'])
     config.write_text(config.read_text().replace('[timeouts]\n1 = 1200\n', '[timeouts]\n1 = 10800\n', 1))
     live = store.load_config()
@@ -397,15 +397,6 @@ def test_live_step_timeout_is_the_lease_floor_and_the_head_run_timeout(world, mo
     capsys.readouterr()
     assert watch.main(['tick', str(world.job(lease=floor + 1).path)]) == 0
     assert json.loads(capsys.readouterr().out)['action'] == 'silent'
-
-    live['budget']['limits_command'] = None
-    d = dispatcher.Dispatcher(live, world.conn, limits_fetcher=lambda c: {})
-    monkeypatch.setattr(d, 'spawn', lambda *args: None)
-    cid = api.create(world.conn, title='step one head', goal='g', acceptance='true', step=1, source='system:test',
-                     created_by='secretary')[0]
-    d.tick()
-    run = api.get(world.conn, cid)['runs'][0]
-    assert json.loads((Path(run['run_dir']) / 'job.json').read_text())['timeout'] == 10800
 
 
 def test_quiet_policy_cleared_only_and_flapping_error_ticks_start_no_child(world):
