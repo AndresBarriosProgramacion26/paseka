@@ -176,7 +176,7 @@ line:
 ```
 
 The parts add up to `tokens`. `system` includes MEMORY.md and USER.md; `memory` is the recalled
-facts block the turn context appends to the owner's message, 0 for an input without facts;
+facts block of the turn context that follows the owner's message, 0 for an input without facts;
 `history` is 0 for an input without history; `message` is the owner's message as the journal
 keeps it. A missing directory, a directory without inputs or a malformed file exits 1 with one
 stderr line and writes no report. Tests: `crates/engine/tests/turn_tokens.rs`.

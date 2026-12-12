@@ -1316,7 +1316,7 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
             (json!(1), json!(3), json!(9))
         );
     }
-    assert_eq!(lines[0]["text"], json!("\n\nSynthetic reminder."));
+    assert_eq!(lines[0]["text"], json!("Synthetic reminder."));
     assert_eq!(lines[0]["origin"], json!("TopLevelOwner"));
     let hash = lines[1]["hash"].clone();
     assert!(
@@ -1359,7 +1359,7 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
 }
 
 #[test]
-fn the_turn_context_reaches_the_input_of_every_request_and_never_the_outcome() {
+fn the_turn_context_ends_every_request_byte_for_byte_and_never_reaches_the_outcome() {
     let dir = Scratch::new();
     let fake = FakeGateway::start(vec![
         tool_step(vec![call(
@@ -1389,18 +1389,141 @@ fn the_turn_context_reaches_the_input_of_every_request_and_never_the_outcome() {
             .contains("Synthetic"),
         "{out:?}"
     );
-    let sent = vec![text_message(
-        Role::User,
-        "Start.\n\nSynthetic reminder.\n\nSynthetic note.",
-    )];
+    let tail = text_message(Role::User, "Synthetic reminder.\n\nSynthetic note.");
+    let tail = std::slice::from_ref(&tail);
     assert_eq!(
         turns(&fake),
         vec![
-            expected_body_after(sent.clone(), 0, &[]),
-            expected_body_after(sent.clone(), 1, &out.messages[..2]),
-            expected_body_after(sent, 2, &out.messages[..4]),
+            expected_body(0, tail),
+            expected_body(1, &[&out.messages[..2], tail].concat()),
+            expected_body(2, &[&out.messages[..4], tail].concat()),
         ]
     );
+    let sent: Vec<TurnRequest> = turns(&fake).iter().map(|b| request(b)).collect();
+    for pair in sent.windows(2) {
+        let (step, next) = (&pair[0].messages, &pair[1].messages);
+        let before_tail = &step[..step.len() - 1];
+        assert_eq!(&next[..before_tail.len()], before_tail);
+        assert_eq!((step.last(), next.last()), (tail.first(), tail.first()));
+    }
+}
+
+#[test]
+fn the_next_turn_starts_with_the_last_request_of_the_previous_one_up_to_its_context() {
+    let dir = Scratch::new();
+    let path = dir.0.join("trace.ndjson");
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call(
+            "c1",
+            "write_file",
+            json!({"path": "a.txt", "content": "a"}),
+        )]),
+        text_step("First."),
+        text_step("Second."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    run.trace = Trace::new(Some(path.clone()), None, 5, 1);
+    let first = run.go(&fake);
+    run.history.extend(first.messages);
+    run.history.push(text_message(Role::User, "Next."));
+    run.trace = Trace::new(Some(path.clone()), None, 5, 2);
+    let second = run.go(&fake);
+    assert!(
+        matches!(second.ended, Ended::Stopped(StopReason::End)),
+        "{second:?}"
+    );
+
+    let tail = text_message(Role::User, "Synthetic reminder.");
+    let sent: Vec<TurnRequest> = turns(&fake).iter().map(|b| request(b)).collect();
+    assert_eq!(sent.len(), 3);
+    let (last, next) = (&sent[1].messages, &sent[2].messages);
+    let before_tail = last
+        .strip_suffix(std::slice::from_ref(&tail))
+        .unwrap_or(&last[..]);
+    assert_eq!(next.get(..before_tail.len()), Some(before_tail));
+    assert_eq!((last.last(), next.last()), (Some(&tail), Some(&tail)));
+    let breaks: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == "prefix_break")
+        .collect();
+    assert!(breaks.is_empty(), "{breaks:?}");
+}
+
+#[test]
+fn a_history_changed_between_two_requests_writes_one_prefix_break() {
+    let dir = Scratch::new();
+    let path = dir.0.join("trace.ndjson");
+    let fake = FakeGateway::start(vec![text_step("First."), text_step("Second.")]);
+    let mut run = Run::new(&dir.0);
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    run.trace = Trace::new(Some(path.clone()), None, 6, 1);
+    let first = run.go(&fake);
+    run.history = vec![text_message(Role::User, "Changed.")];
+    run.history.extend(first.messages);
+    run.history.push(text_message(Role::User, "Next."));
+    run.trace = Trace::new(Some(path.clone()), None, 6, 2);
+    run.go(&fake);
+
+    let breaks: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == "prefix_break")
+        .collect();
+    assert_eq!(breaks.len(), 1, "{breaks:?}");
+    let fields = [
+        "turn",
+        "request_id",
+        "cause",
+        "expected",
+        "messages",
+        "previous_messages",
+    ]
+    .map(|field| breaks[0][field].clone());
+    assert_eq!(
+        fields,
+        [
+            json!(2),
+            json!("req-0"),
+            json!("other"),
+            json!(false),
+            json!(3),
+            json!(1)
+        ]
+    );
+}
+
+#[test]
+fn a_history_that_does_not_end_in_a_user_message_fails_naming_the_step_and_sends_nothing() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![]);
+    let mut run = Run::new(&dir.0);
+    run.history.push(text_message(Role::Assistant, "Earlier."));
+    run.origin = Origin::TopLevelOwner;
+    run.chain = Chain::new(vec![Box::new(TurnReminder::new(
+        "Synthetic reminder.".into(),
+    ))]);
+    let out = run.go(&fake);
+
+    assert!(matches!(out.ended, Ended::Unsendable(_)), "{out:?}");
+    assert_eq!(
+        out.line().as_deref(),
+        Some(
+            "paseka-engine: step req-0: the request does not end in a user message, so it was \
+             not sent"
+        )
+    );
+    assert!(out.messages.is_empty(), "{out:?}");
+    assert!(turns(&fake).is_empty());
 }
 
 #[test]
