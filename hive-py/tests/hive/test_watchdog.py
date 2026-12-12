@@ -638,6 +638,9 @@ def test_a_codex_401_quotes_its_log_line():
     assert watchdog.auth_excerpt(run) == 'stream error: HTTP 401 unauthorized'
 
 
-@pytest.mark.parametrize('line', [AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}'])
+@pytest.mark.parametrize('line', [
+    AUTH_LINE, '{"type":"result","is_error":true,"error":"authentication_failed"}',
+    json.dumps({'type': 'result', 'is_error': True, 'result': 'API Error: 401 {"type":"error","error":{'
+                '"type":"authentication_error","message":"Invalid bearer token"}}'})])
 def test_a_refused_login_is_classified_http_401(line):
     assert heads.provider_failure('claude', 'exited', 1, line, 0) == 'http_401'

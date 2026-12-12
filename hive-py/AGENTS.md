@@ -215,15 +215,17 @@ The runner gives a worker head run that did not end well its class in `runs.prov
 (`heads.provider_failure`). The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
 Claude head's last `result`; a codex head's last `turn/completed` or final `error` notification (app-server), else
 its last `turn.completed`, `turn.failed` or `error` (exec). The text of an error event is matched against
-`heads.PROVIDER_FAILURES` in order: `http_429`, `usage_limit`, `http_401` (`heads.HTTP_401`), `http_5xx`, `network`,
-`session_poisoned` (a 400 invalid-request error: the vendor refuses the transcript, which cannot go on). Text of the
+`heads.PROVIDER_FAILURES` in order: `http_429`, `usage_limit` (a billing `credit balance` refusal too), `http_401`
+(`heads.HTTP_401`), `http_5xx`, `network`, `session_poisoned` (a 400 invalid-request error: the vendor refuses the
+transcript, which cannot go on). Text of the
 head's own work (assistant messages, tool calls and results) never decides: only a log without a terminal event is
 matched, and then only its lines that are no stream event. A run no pattern matches is `before_first_token` when it
 wrote no output token; the reaper gives that class to a head that was gone before it wrote a log line.
 
-`session_poisoned` fails the round at once (`Dispatcher.fail` without backoff, one retry) with the run's break
-context as the next worker's feedback, and the next head is a new session: the hive passes no resume flag. It opens
-no cooldown, fails over to no vendor and waits on no outage. Every other class opens the vendor's cooldown
+`session_poisoned` fails the round (`Dispatcher.fail`, one retry) with the run's break context as the next worker's
+feedback, and the next head is a new session: the hive passes no resume flag. The retry starts at once, unless the
+card's previous worker run was a poisoned session too: then it waits for `[retry_backoff]`. It opens no cooldown,
+fails over to no vendor and waits on no outage. Every other class opens the vendor's cooldown
 (Cooldowns, below), then requeues an assignee card that waits on its executor (`assignee_provider_wait`), else fails
 over once to the other vendor in the same round (`provider_failover`), else waits while every vendor of the step
 cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes

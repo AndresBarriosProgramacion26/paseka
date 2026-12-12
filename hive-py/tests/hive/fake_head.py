@@ -7,8 +7,9 @@ A worker whose cwd has a `hold-r<round>` FIFO writes work-r<round>.txt, writes i
 `ready-r<round>` FIFO and blocks until a byte is written to `hold-r<round>`. The report lists the work-*
 files it found and copies the prompt's owner clarifications verbatim, except in a round named by
 [noquote-r<round>]; [noreport-r<round>] writes no REPORT.md in that round; [placeholder-r<round>] opens that
-round's report with an unfinished-placeholder RESULT line. A first worker call with [poisoned] or [errorend] reads
-`401 Unauthorized` in a tool result, then ends on a 400 invalid-request error or an unclassified error and exits 1;
+round's report with an unfinished-placeholder RESULT line. A first worker call with [poisoned] or [errorend], and
+the first two with [poisoned-twice], read `401 Unauthorized` in a tool result, then end on a 400 invalid-request
+error or an unclassified error and exit 1;
 with [leftover] it leaves a detached child running and writes its pid to leftover.pid. `head_stream` builds the
 stream lines a head prints, for tests that need a head.log without a head.
 """
@@ -30,6 +31,9 @@ POISONED = {
               '"message":"Invalid input[42].content: expected text"}}'),
 }
 UNCLASSIFIED = 'the turn ended on an unexpected tool state'
+# A billing refusal the vendor sends as an invalid request.
+CREDIT_400 = ('API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
+              '"message":"Your credit balance is too low to access the API."}}')
 
 
 def head_stream(vendor, work_output, end_error, live=False):
@@ -103,14 +107,16 @@ def main():
     if '[provideroutage]' in title and not reviewer and len(open('calls.log').readlines()) <= 2:
         print('HTTP 429: too many requests', file=sys.stderr)
         sys.exit(1)
-    if any(f'[{token}]' in title for token in ('poisoned', 'errorend')) and not reviewer and not os.path.exists('poisoned'):
-        open('poisoned', 'w').write('1')
+    poisonings = int(open('poisoned').read()) if os.path.exists('poisoned') else 0
+    limit = 2 if '[poisoned-twice]' in title else 1 if '[poisoned]' in title or '[errorend]' in title else 0
+    if poisonings < limit and not reviewer:
+        open('poisoned', 'w').write(str(poisonings + 1))
         if '[leftover]' in title:
             child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             open('leftover.pid', 'w').write(str(child.pid))
         vendor = 'codex' if 'exec' in sys.argv else 'claude'
-        print('\n'.join(head_stream(vendor, WORK_401, POISONED[vendor] if '[poisoned]' in title else UNCLASSIFIED)))
+        print('\n'.join(head_stream(vendor, WORK_401, UNCLASSIFIED if '[errorend]' in title else POISONED[vendor])))
         sys.exit(1)
     if reviewer:
         fail = '[reviewfail]' in title or ('[reviewround2]' in title and '(round 1)' in prompt)

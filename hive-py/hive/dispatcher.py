@@ -536,7 +536,8 @@ class Dispatcher:
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
                 if r['provider_failure'] == heads.SESSION_POISONED:
-                    self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r), backoff=False)
+                    self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r),
+                              backoff=self.poisoned_before(r))
                     return 1
                 if r['provider_failure']:
                     self.record_provider_failure(r, c['via'])
@@ -646,6 +647,12 @@ class Dispatcher:
     def panel_success(self, r):
         return (r['status'] == 'exited' and r['exit_code'] == 0 and not r['provider_failure']
                 and bool((api.fresh_report(self.conn, r['id']) or '').strip()))
+
+    def poisoned_before(self, r):
+        """The card's worker run handled just before `r` ended on a poisoned session too."""
+        prior = self.conn.execute("""SELECT provider_failure FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
+                                     AND handled=1 AND id<? ORDER BY id DESC LIMIT 1""", (r['card_id'], r['id'])).fetchone()
+        return prior is not None and prior['provider_failure'] == heads.SESSION_POISONED
 
     def record_provider_failure(self, r, via=None):
         """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
