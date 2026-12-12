@@ -1,7 +1,7 @@
 //! The proactive prune of old tool results between compactions (ADR-0098): its trigger, the
 //! protected tail of rows, the result floor, the reclaim gate and the runway in memory, and a
 //! turn after tool calls whose route has no window, sending the pruned set without a model turn
-//! and storing it with its runway.
+//! and storing it with its runway; the placeholder of a long argument of an old call.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -263,6 +263,35 @@ fn an_equal_result_in_the_tail_leaves_a_back_reference_in_its_older_copy() {
     let pruned = compressor.prune(&request_of(&messages), &messages).unwrap();
     assert!(result_of(&pruned, 9).starts_with("[Duplicate tool output"));
     assert_eq!(result_of(&pruned, 10), output(10, BIG));
+}
+
+#[test]
+fn a_long_string_argument_of_an_old_call_becomes_a_placeholder_naming_its_length() {
+    let fake = FakeGateway::start(vec![]);
+    let mut compressor = reading(compressor(&fake, PRUNE), 130_000);
+    let mut messages = exchanges(1, 10, BIG);
+    let details = "0123456789".repeat(100);
+    messages[1] = assistant(vec![block(
+        json!({"type": "tool_use", "id": "c1", "name": "hive_create",
+        "input": {"title": "Synthetic card", "goal": "Synthetic goal", "details": details,
+        "acceptance": "true", "step": 1, "source": "manual"}}),
+    )]);
+
+    let pruned = compressor.prune(&request_of(&messages), &messages).unwrap();
+
+    let input = |m: &Message| m.content[0].input.clone().unwrap();
+    let call = &pruned[1].content[0];
+    assert_eq!(call.id.as_deref(), Some("c1"));
+    assert_eq!(call.name.as_deref(), Some("hive_create"));
+    let shrunk = input(&pruned[1]);
+    assert_eq!(
+        shrunk["details"],
+        "[argument elided by context compression: 1000 characters]"
+    );
+    assert_eq!(shrunk["goal"], "Synthetic goal");
+    let size = |m: &Message| serde_json::Value::Object(input(m)).to_string().len();
+    assert!(size(&pruned[1]) * 5 < size(&messages[1]));
+    assert!(result_of(&pruned, 1).starts_with("[hive_create]"));
 }
 
 /// Appends exchanges `from..=to` as one stored turn each.
