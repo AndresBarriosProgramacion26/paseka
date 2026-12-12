@@ -483,25 +483,16 @@ fn refusals_are_tool_errors_and_never_reach_the_cli() {
     let dir = Scratch::new();
     let server = fake(&dir, "hold = true\n");
     let session = server.session();
-    let base =
-        json!({"title": "T", "goal": "G", "acceptance": "true", "step": 1, "source": "manual"});
-    let with = |k: &str, v: Value| {
-        let mut b = base.clone();
-        b[k] = v;
-        b
-    };
-    for (args, text) in [
-        (with("script", json!("/tmp/x.sh")), "unknown field `script`"),
-        (
-            with("created_by", json!("owner")),
-            "unknown field `created_by`",
-        ),
-        (with("executor", json!("dots")), "unknown field `executor`"),
-        (with("accept_review", json!("c")), "not both"),
-        (with("acceptance", json!("done")), "shell command"),
-        (with("source", json!("--deliver=local")), "source must be"),
-        (with("step", json!(9)), "step must be"),
+    for ((key, value), text) in [
+        (("script", json!("/tmp/x.sh")), "unknown field `script`"),
+        (("created_by", json!("owner")), "unknown field `created_by`"),
+        (("executor", json!("dots")), "unknown field `executor`"),
+        (("accept_review", json!("c")), "not both"),
+        (("acceptance", json!("done")), "shell command"),
+        (("source", json!("--deliver=local")), "source must be"),
+        (("step", json!(9)), "step must be"),
     ] {
+        let args = create_arguments(&[(key, value)]);
         let result = server.call(&session, "hive_create", &args);
         assert_eq!(result["isError"], true, "{args}");
         let said = result["content"][0]["text"].as_str().unwrap();
@@ -516,7 +507,11 @@ fn refusals_are_tool_errors_and_never_reach_the_cli() {
     assert_eq!(runs(&dir), Vec::<Value>::new());
 
     // A card the hive refuses: its reason, as a tool error.
-    let rejected = server.call(&session, "hive_create", &with("title", json!("reject")));
+    let rejected = server.call(
+        &session,
+        "hive_create",
+        &create_arguments(&[("title", json!("reject"))]),
+    );
     assert_eq!(
         rejected,
         json!({"content": [{"type": "text", "text": "card rejected: synthetic refusal"}], "isError": true})
@@ -538,6 +533,7 @@ fn a_text_cut_by_history_compression_is_refused_and_a_mention_of_truncated_is_ac
     let cut = format!("{}...[truncated]", "Synthetic brief ".repeat(11));
     let elided = "[argument elided by context compression: 1000 characters]";
     let shapes = [
+        format!("{}...[truncated]", "Synthetic brief ".repeat(13)),
         cut.clone(),
         format!("{cut} \n\t"),
         elided.to_owned(),
@@ -586,18 +582,22 @@ fn a_slow_or_flooding_cli_is_cut_off() {
     let dir = Scratch::new();
     let server = fake(&dir, "timeout = 1\n");
     let session = server.session();
-    let base =
-        json!({"title": "slow", "goal": "G", "acceptance": "true", "step": 1, "source": "manual"});
     let started = std::time::Instant::now();
-    let slow = server.call(&session, "hive_create", &base);
+    let slow = server.call(
+        &session,
+        "hive_create",
+        &create_arguments(&[("title", json!("slow"))]),
+    );
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(
         slow["content"][0]["text"],
         "the hive CLI did not finish within 1 s"
     );
-    let mut flood = base.clone();
-    flood["title"] = json!("flood");
-    let flooded = server.call(&session, "hive_create", &flood);
+    let flooded = server.call(
+        &session,
+        "hive_create",
+        &create_arguments(&[("title", json!("flood"))]),
+    );
     assert_eq!(
         flooded["content"][0]["text"],
         "the hive CLI wrote more to stdout than is read"

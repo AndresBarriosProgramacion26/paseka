@@ -283,15 +283,15 @@ pub fn is_label(text: &str) -> bool {
 }
 
 fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
+    not_cut("title", &input.title)?;
     bounded("title", &input.title, 1, 200)?;
     not_blank("title", &input.title)?;
-    not_cut("title", &input.title)?;
+    not_cut("goal", &input.goal)?;
     bounded("goal", &input.goal, 1, 8000)?;
     not_blank("goal", &input.goal)?;
-    not_cut("goal", &input.goal)?;
     if let Some(details) = &input.details {
-        bounded("details", details, 0, 32000)?;
         not_cut("details", details)?;
+        bounded("details", details, 0, 32000)?;
     }
     if !(1..=5).contains(&input.step) {
         return refuse("step must be 1..5");
@@ -314,8 +314,8 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
         }
         (None, None) => return refuse("one of acceptance and accept_review is required"),
         (Some(acceptance), None) => {
-            bounded("acceptance", acceptance, 1, 2000)?;
             not_cut("acceptance", acceptance)?;
+            bounded("acceptance", acceptance, 1, 2000)?;
             let lowered = acceptance.trim().to_lowercase();
             if VAGUE.contains(&lowered.as_str()) {
                 return refuse("acceptance must be a shell command whose exit 0 means done");
@@ -330,9 +330,9 @@ fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
             }
         }
         (None, Some(criteria)) => {
+            not_cut("accept_review", criteria)?;
             bounded("accept_review", criteria, 1, 4000)?;
             not_blank("accept_review", criteria)?;
-            not_cut("accept_review", criteria)?;
         }
     }
     timing(&input)?;
