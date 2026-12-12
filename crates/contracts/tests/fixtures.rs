@@ -622,6 +622,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Call>("c12/valid/Call.data_query.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.off.json");
     roundtrip::<c::CallResult>("c12/valid/CallResult.ok.json");
+    roundtrip::<c::CardItem>("c12/valid/CardItem.full.json");
+    roundtrip::<c::CardItem>("c12/valid/CardItem.minimal.json");
     roundtrip::<c::DataChangePayload>("c12/valid/DataChangePayload.deleted.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.delete.json");
     roundtrip::<c::DataCorrect>("c12/valid/DataCorrect.sleep.json");
@@ -677,6 +679,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::StepsDayPayload>("c12/valid/StepsDayPayload.two.json");
     roundtrip::<c::UserRecord>("c12/valid/UserRecord.day.json");
     roundtrip::<c::UserRecord>("c12/valid/UserRecord.instant.json");
+    roundtrip::<c::View>("c12/valid/View.tabs_cards.json");
     roundtrip::<c::View>("c12/valid/View.web.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.basic.json");
     roundtrip::<c::WaitingEntry>("c12/valid/WaitingEntry.link_and_copy.json");
