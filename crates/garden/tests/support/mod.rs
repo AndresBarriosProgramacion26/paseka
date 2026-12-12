@@ -1,5 +1,5 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
-//! lexical garden and the entity, fact and seedbed candidate builders.
+//! lexical garden, the entity, fact and candidate builders and the seedbed record writer.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -166,6 +166,52 @@ pub(crate) fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeReques
         private: None,
         pin: None,
     }
+}
+
+/// An owner's candidate about the person `entity` from `msg:1`.
+pub(crate) fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        fact: fact.into(),
+        entity: Some(entity.into()),
+        source_ref: "msg:1".into(),
+        valid_from: None,
+        kind: Some(c7::EntityKind::Person),
+        domain: None,
+        attribute: None,
+        valid_to: None,
+        source_kind: Some(c7::SourceKind::Owner),
+        observed_at: None,
+        confidence: None,
+        ttl_kind: None,
+        secret_ref: None,
+        private: None,
+        pin: None,
+    }
+}
+
+/// [`cand`] setting the address of Ada Example from `from`, as `source` said it.
+pub(crate) fn address(fact: &str, source: c7::SourceKind, from: f64) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        attribute: Some("address".into()),
+        source_kind: Some(source),
+        valid_from: Some(from),
+        ..cand("Ada Example", fact)
+    }
+}
+
+/// `c` without a `valid_from` of its own, observed at `at`.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn observed(c: c7::ProposeRequest, at: i64) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        valid_from: None,
+        observed_at: Some(at as f64),
+        ..c
+    }
+}
+
+/// The `seq` of the seedbed record of `c` that `store` writes at `written_at`.
+pub(crate) fn seed_record(store: &mut Store, c: &c7::ProposeRequest, written_at: i64) -> i64 {
+    store.write_seed(c, None, None, written_at).unwrap()
 }
 
 /// One entity of a merge as `merge_review` and `merge_undo` name it.
