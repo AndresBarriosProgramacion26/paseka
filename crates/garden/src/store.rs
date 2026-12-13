@@ -1542,6 +1542,7 @@ impl Store {
     /// As [`Store::insert_fact`]; [`StoreError::Invalid`] also when `sources` lacks the fact's
     /// own `source_ref` or holds an empty `source_ref` or space.
     pub fn insert_sourced_fact(&mut self, f: &Fact, sources: &[Source]) -> Result<(), StoreError> {
+        let f = self.prepare_fact(f)?;
         if !sources
             .iter()
             .any(|s| s.source_ref == f.provenance.source_ref)
@@ -1554,7 +1555,6 @@ impl Store {
         for s in sources {
             s.validate()?;
         }
-        let f = self.prepare_fact(f)?;
         let tx = Unit::begin(&self.conn)?;
         insert_version(&tx, &f, sources)?;
         tx.commit()?;
