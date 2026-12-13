@@ -737,7 +737,7 @@ fn a_missing_setting_names_its_key_and_variable() {
 fn an_unsupported_config_line_is_named() {
     let dir = Scratch::new();
     let cases = [
-        ("tools = [\"terminal\"]", "unsupported value"),
+        ("tools = [1]", "unsupported value"),
         ("name = 'literal'", "unsupported value"),
         ("ratio = 1.5", "unsupported value"),
         ("big = 1_000", "unsupported value"),
