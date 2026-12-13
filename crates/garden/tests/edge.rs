@@ -1644,7 +1644,7 @@ fn import() -> Vec<c7::ProposeRequest> {
 }
 
 /// The entity of the fact `o` accepted.
-fn entity_of(g: &Garden, o: &c7::ProposeResponse) -> EntityId {
+fn accepted_entity(g: &Garden, o: &c7::ProposeResponse) -> EntityId {
     assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
     let id = FactId(o.fact_id.clone().unwrap());
     g.store().fact(&id).unwrap().unwrap().entity
@@ -1670,7 +1670,7 @@ fn a_bulk_import_puts_the_owner_named_any_way_as_any_kind_on_the_one_owner_entit
     let outcomes = bulk_import(&mut g, &import(), IMPORTED);
     let owner = EntityId(OWNER.into());
     for o in &outcomes[..OWNER_RECORDS] {
-        assert_eq!(entity_of(&g, o), owner, "{o:?}");
+        assert_eq!(accepted_entity(&g, o), owner, "{o:?}");
     }
     for name in std::iter::once(OWNER_NAME).chain(OWNER_ALIASES) {
         assert_eq!(
@@ -1702,7 +1702,7 @@ fn a_transliteration_or_one_edit_of_an_owner_name_lands_on_the_owner() {
         cand_of("Ada Exmple", c7::EntityKind::Item, "Ada bought a kite.", 2),
     ];
     for o in bulk_import(&mut g, &records, IMPORTED) {
-        assert_eq!(entity_of(&g, &o), EntityId(OWNER.into()), "{o:?}");
+        assert_eq!(accepted_entity(&g, &o), EntityId(OWNER.into()), "{o:?}");
     }
 }
 
@@ -1750,7 +1750,7 @@ fn without_an_owner_a_name_resolves_per_kind_and_every_fact_waits() {
         cand_of("Ada", c7::EntityKind::Person, "Ada sings.", 3),
     ];
     let outcomes = bulk_import(&mut g, &records, IMPORTED);
-    let entities: Vec<EntityId> = outcomes.iter().map(|o| entity_of(&g, o)).collect();
+    let entities: Vec<EntityId> = outcomes.iter().map(|o| accepted_entity(&g, o)).collect();
     assert_eq!(
         entities,
         ["ada-example", "ada-example-2", "ada"].map(|id| EntityId(id.into()))
