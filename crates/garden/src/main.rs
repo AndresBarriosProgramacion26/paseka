@@ -17,6 +17,12 @@
 //! already in the store file `STORE` (ADR-0178 section 10), after the upgrade every open does.
 //! It prints one JSON object on stdout: the counts per kind and each decision without a stable
 //! key, exit 0; or an error, exit 1.
+//!
+//! `paseka-garden decisions apply --from OLD_STORE NEW_STORE`: exports the journal of `OLD_STORE`
+//! and performs each of its entries again in `NEW_STORE` (ADR-0178 section 10). It prints the
+//! line `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
+//! entry on stdout, exit 0; a store failure is one stderr line, exit 1; bad arguments or a
+//! missing store, exit 2.
 
 #![forbid(unsafe_code)]
 
@@ -51,6 +57,7 @@ usage: paseka-garden serve [--config PATH]
        paseka-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF
            [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
        paseka-garden decisions export STORE
+       paseka-garden decisions apply --from OLD_STORE NEW_STORE
 example: paseka-garden places search --cuisine noodles --near '0.5041, -25.0032' --limit 3
 example: paseka-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \\
            --attr 'address=Harbour Row 9' --attr cuisine=seafood
@@ -84,6 +91,18 @@ fn main() -> ExitCode {
         && export == "export"
     {
         return export_decisions(Path::new(store));
+    }
+    if let [decisions, apply, rest @ ..] = args.as_slice()
+        && decisions == "decisions"
+        && apply == "apply"
+    {
+        if let [flag, old, new] = rest
+            && flag == "--from"
+        {
+            return apply_decisions(Path::new(old), Path::new(new));
+        }
+        let _ = std::io::stderr().write_all(USAGE.as_bytes());
+        return ExitCode::from(2);
     }
     let flag = match args.as_slice() {
         [command] if command == "serve" => None,
@@ -206,6 +225,40 @@ fn export_decisions(path: &Path) -> ExitCode {
     let mut out = std::io::stdout().lock();
     match writeln!(out, "{value}").and_then(|()| out.flush()) {
         Ok(()) => ExitCode::from(code),
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Exports the journal of the existing store at `old`, performs its entries again in the
+/// existing store at `new` and prints the count line and each entry left pending or refused.
+fn apply_decisions(old: &Path, new: &Path) -> ExitCode {
+    if let Some(missing) = [old, new].into_iter().find(|p| !p.is_file()) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "garden: store {}: not found",
+            missing.display()
+        );
+        return ExitCode::from(2);
+    }
+    let applied = Store::open(old).and_then(|mut old| {
+        let mut new = Store::open(new)?;
+        new.apply_decisions(&mut old, SystemClock.now())
+    });
+    let report = match applied {
+        Ok(report) => report,
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "garden: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let mut out = std::io::stdout().lock();
+    let written = report
+        .lines()
+        .iter()
+        .try_for_each(|line| writeln!(out, "{line}"))
+        .and_then(|()| out.flush());
+    match written {
+        Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
     }
 }

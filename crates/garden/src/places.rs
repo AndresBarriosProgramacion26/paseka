@@ -1063,16 +1063,49 @@ fn pairs_of(
 
 /// The one place of the bed whose entity's name or alias equals `name`.
 fn bedded_namesake(s: &Store, name: &str) -> Result<Option<EntityId>, BedError> {
+    let mut found = bedded_namesakes(s, name)?;
+    if found.len() > 1 {
+        return Err(Refusal::AmbiguousPlace(name.to_owned()).into());
+    }
+    Ok(found.pop())
+}
+
+/// The places of the bed whose entity's name or alias equals `name`, by id.
+fn bedded_namesakes(s: &Store, name: &str) -> Result<Vec<EntityId>, BedError> {
     let mut found = Vec::new();
     for e in s.find_entities(name)? {
         if e.kind == EntityKind::Place && in_bed(s.conn(), &e.id)? {
             found.push(e.id);
         }
     }
-    if found.len() > 1 {
-        return Err(Refusal::AmbiguousPlace(name.to_owned()).into());
+    Ok(found)
+}
+
+/// The places of the bed a place key of the owner's decision journal names, by the dedup rule
+/// of ADR-0080 section 6 on the first level that finds any: the place with `osm_id`; else, with
+/// the point `location`, the nearest place within [`SAME_PLACE_M`] of a name similar to `name`;
+/// else every place whose name or alias equals `name`.
+///
+/// # Errors
+///
+/// Failures of the store.
+pub(crate) fn places_named(
+    s: &Store,
+    name: &str,
+    osm_id: Option<&str>,
+    location: Option<&str>,
+) -> Result<Vec<EntityId>, BedError> {
+    if let Some(osm_id) = osm_id
+        && let Some(id) = by_osm_id(s.conn(), osm_id)?
+    {
+        return Ok(vec![id]);
     }
-    Ok(found.pop())
+    if let Some(at) = location.and_then(|v| point(v.trim()))
+        && let Dedup::Same(id) = dedup(s, name, None, Some(at))?
+    {
+        return Ok(vec![id]);
+    }
+    bedded_namesakes(s, name)
 }
 
 /// The one place entity `Edge::name` finds for `name` when it has no bed row.

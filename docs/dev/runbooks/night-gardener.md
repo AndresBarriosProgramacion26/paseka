@@ -404,6 +404,23 @@ shrinks to the history still unsorted.
 Roll back: stop the run (`systemctl --user stop paseka-night.service`); the cursor stays consistent.
 Deleting `cursor.json` would send the history again.
 
+A garden rebuilt from the archive (a new store, then this pass) ends with the owner's decisions of
+the old store applied again (ADR-0178 section 10). The daemon is the one process that opens its
+store, so stop it for the apply:
+
+```sh
+systemctl --user stop paseka-garden.service
+~/.local/bin/paseka-garden decisions apply \
+  --from <STATE_HOME>/paseka/garden/garden-old.sqlite3 <STATE_HOME>/paseka/garden/garden.sqlite3
+systemctl --user start paseka-garden.service
+```
+
+The first line counts the old journal's entries: `applied`, `present`, `pending` and `refused`.
+Each pending or refused entry follows on its own line with its id, kind and reason. Check the
+`pending` count: an entry naming an entity, place or record the new garden does not hold yet stays
+pending, and the same command applies it after a later import brings that in. A second run
+applies nothing new.
+
 ## 8. Enable the timer
 
 ```sh

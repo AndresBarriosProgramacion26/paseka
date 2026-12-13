@@ -46,6 +46,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   record's `source_ref` and text, never by a row or entity id; a decision whose key cannot be
   built is refused. `Store::export_decisions` (`paseka-garden decisions export STORE`) writes
   the entries of the owner decisions a store holds without them, once.
+  `Store::apply_decisions` (`paseka-garden decisions apply --from OLD NEW`) exports `OLD`, then
+  performs each of its entries again in `NEW` through the same owner functions; an entry whose
+  effect holds is `present`, so it is idempotent.
+- `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
+  `from`, the other entity merges into it, and the night's survivor choice keeps it too.
 - Every fact version has at least one row of `fact_sources`, its own `source_ref` among them,
   written in the unit of work that writes the fact; a copy (a slice, a merge, a restore) takes
   the sources of its original. A source has a space (channel, chat, posted time) only when its

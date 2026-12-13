@@ -163,16 +163,24 @@ rehearse their writes like the import first. The secretary's use of the three co
 
 ```sh
 paseka-garden decisions export STORE
+paseka-garden decisions apply --from OLD_STORE NEW_STORE
 ```
 
 The garden keeps the owner's merges, unmerges, place verdicts and forgets in an append-only
-journal named by stable keys, written with each decision (ADR-0178 section 10). The command
+journal named by stable keys, written with each decision (ADR-0178 section 10). `export`
 opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
-owner's decisions it already holds: the owner's merges not undone, the live forget marks and
+owner's decisions it already holds: the owner's merges, the unmerges, the live forget marks and
 forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
-and `present` (entries the journal already held) per kind, and every decision without a
-stable key under `unkeyed` and `unkeyed_decisions`. A second run writes nothing. A missing
-store or a failure is an error, exit 1.
+and `present` (decisions an entry of the journal already covers) per kind, and every decision
+without a stable key under `unkeyed` and `unkeyed_decisions`. A second run writes nothing. A
+missing store or a failure is an error, exit 1.
+
+`apply` ends a rebuild of the garden from the archive: it runs `export` on `OLD_STORE`, then
+performs each entry of its journal again in `NEW_STORE`, in journal order, by stable keys. It
+prints `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
+entry (its id, kind and reason), exit 0. An entry whose effect already holds is `present`, so a
+second run applies nothing; one naming what `NEW_STORE` does not hold yet is `pending` until a
+later import brings it in. A store failure exits 1; bad arguments or a missing store exit 2.
 
 ## Release and unit
 
