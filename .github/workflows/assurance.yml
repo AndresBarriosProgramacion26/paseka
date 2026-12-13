@@ -3,7 +3,7 @@ name: Assurance
 # ADR-0087 E12a: the heavy checks of the encoder engine and the garden's embedder path, on demand and
 # on each pull request into a release branch release/* (the Thursday cut and each backport;
 # ADR-0153, amendment of 2026-12-08: fuzzing, mutants and sanitizers run in CI only there); never
-# on main or a pull request into it, and never a required check. A pull request, not the push
+# on a push to main or a pull request into it, and never a required check. A pull request, not the push
 # to the branch, so the caches below are never restored by a run of a release branch. Mutation testing (cargo-mutants,
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
@@ -11,7 +11,11 @@ name: Assurance
 # corrupted, truncated and replaced weight files, upgrade of a v0.1.0-alpha.9 store, disk full,
 # memory limit); the eval profile `long` (job `evals-long`: garden-eval with the real e5 helper
 # on MIRACL ru and the synthetic corpus at 10^4 and 10^5 records, one report of the paseka-evals
-# runner, informational; ADR-0125, amendment of 2026-12-11); and, on request only, bge-m3.
+# runner, informational; ADR-0125, amendment of 2026-12-11); the snapshot evals (jobs
+# `evals-snapshot` and `night-replay`, ADR-0180 section 5: the S3 rerun and the night replay of
+# the snapshot set of ci/paseka-evals-snapshots.pin by the paseka-evals workflows at
+# ci/paseka-evals.pin, informational, no model call); and, on request only, bge-m3. The weekly
+# schedule runs on main and starts only the snapshot evals and their binaries job.
 # Nightly Rust (NIGHTLY below, pinned) is used only by the fuzz, sanitizer and Miri jobs; the
 # product and every test in the workspace build on stable and the MSRV.
 
@@ -38,12 +42,19 @@ on:
         description: Eval profile long (e5 on MIRACL ru and the synthetic corpus, up to 10^5 records)
         type: boolean
         default: true
+      evals_snapshot:
+        description: Snapshot evals (S3 rerun and night replay of the pinned snapshot set)
+        type: boolean
+        default: true
       bge:
         description: bge-m3 (2.3 GB download, torch, about 1.5 h)
         type: boolean
         default: false
   pull_request:
     branches: ["release/**"]
+  # GitHub may fire a cron hours late; the scheduled run holds three short jobs only.
+  schedule:
+    - cron: "17 3 * * 0"
 
 permissions:
   contents: read
@@ -69,6 +80,7 @@ env:
 
 jobs:
   model:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -111,17 +123,16 @@ jobs:
   # ------------------------------------------------------------------ mutation testing
 
   mutants-infer:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget: the account runs 20 jobs at once, shared with CI. The weekly scheduled run
-      # of before 2026-12-08 landed in the working day (GitHub fired its cron hours late), and with 27 jobs at once it
-      # queued a pull request's CI for over 10 minutes on 2026-12-05. The max-parallel of all
-      # matrices here sum to 11 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3,
-      # sanitizer 1, miri 1, e2e 1, evals-long 1), so CI always keeps 9 runners. Every job still
-      # runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
+      # Runner budget: the account runs 20 jobs at once, shared with CI, and 27 jobs at once
+      # queued a pull request's CI for over 10 minutes. The max-parallel of all matrices here sum
+      # to 11 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3, sanitizer 1, miri 1,
+      # e2e 1, evals-long 1), and evals-snapshot and night-replay add 2, so CI always keeps 7
+      # runners. Every job still runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7
       # beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once.
       max-parallel: 2
       matrix:
@@ -165,7 +176,7 @@ jobs:
           retention-days: 30
 
   mutants-garden:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     strategy:
@@ -226,7 +237,7 @@ jobs:
   # The NEON kernel and its dispatch arms are compiled only on aarch64, so their mutants are
   # tested there (on x86_64 they are compiled out and survive untested).
   mutants-neon:
-    if: (github.event_name != 'workflow_dispatch' || inputs.mutants)
+    if: (github.event_name == 'pull_request' || inputs.mutants)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 330
     env:
@@ -266,7 +277,7 @@ jobs:
   # tokenizer parity cases at opt-level 3 for paseka-infer, the whole garden suite for the garden.
   # What survives that is listed for triage (equivalent, or a test gap to close).
   mutants-survivors:
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.mutants) }}
+    if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.mutants) }}
     needs: [model, mutants-infer, mutants-garden]
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -341,7 +352,7 @@ jobs:
   # ------------------------------------------------------------------ fuzzing
 
   fuzz:
-    if: (github.event_name != 'workflow_dispatch' || inputs.fuzz_minutes > 0)
+    if: (github.event_name == 'pull_request' || inputs.fuzz_minutes > 0)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -423,7 +434,7 @@ jobs:
   # ------------------------------------------------------------------ sanitizers and Miri
 
   sanitizer:
-    if: (github.event_name != 'workflow_dispatch' || inputs.sanitizers)
+    if: (github.event_name == 'pull_request' || inputs.sanitizers)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -499,7 +510,7 @@ jobs:
   # One test per process (ci/miri_tests.py): what Miri cannot execute (file mmap, mprotect,
   # inline asm, aarch64 on x86) is listed as unsupported, not hidden; UB or a failure fails.
   miri:
-    if: (github.event_name != 'workflow_dispatch' || inputs.sanitizers)
+    if: (github.event_name == 'pull_request' || inputs.sanitizers)
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -546,7 +557,7 @@ jobs:
   # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a),
   # the CI tiny encoder model as the "other" model of replace_model, and the store of upgrade.
   e2e-build:
-    if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
+    if: (github.event_name == 'pull_request' || inputs.e2e)
     needs: model
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -610,7 +621,7 @@ jobs:
           if-no-files-found: error
 
   e2e:
-    if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
+    if: (github.event_name == 'pull_request' || inputs.e2e)
     needs: [model, e2e-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -664,7 +675,7 @@ jobs:
   # ci/paseka-evals.pin. Informational: no threshold here fails a job. The prepared MIRACL corpus
   # is cached by the pin and the prep arguments, so a run streams MIRACL only when they change.
   evals-long-prep:
-    if: (github.event_name != 'workflow_dispatch' || inputs.evals_long)
+    if: (github.event_name == 'pull_request' || inputs.evals_long)
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
@@ -721,7 +732,7 @@ jobs:
   # cannot reuse the vectors of the k 3 run: it embeds the corpus again, beside it.
   evals-long:
     name: evals-long ${{ matrix.dataset.label }} k ${{ matrix.k }}
-    if: (github.event_name != 'workflow_dispatch' || inputs.evals_long)
+    if: (github.event_name == 'pull_request' || inputs.evals_long)
     needs: [model, evals-long-prep]
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -788,7 +799,7 @@ jobs:
 
   # Runs over the reports that exist, so one failed dataset still leaves the others' figures.
   evals-long-report:
-    if: ${{ !cancelled() && needs.evals-long-prep.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.evals_long) }}
+    if: ${{ !cancelled() && needs.evals-long-prep.result == 'success' && (github.event_name == 'pull_request' || inputs.evals_long) }}
     needs: [evals-long-prep, evals-long]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -854,6 +865,71 @@ jobs:
           path: evals-long/
           retention-days: 90
           if-no-files-found: error
+
+  # ------------------------------------------------------------------ snapshot evals
+
+  # ADR-0180 section 5 items 1 and 2, as in ci.yml: the four binaries, one build each so that no
+  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin.
+  evals-snapshot-bin:
+    if: (github.event_name != 'workflow_dispatch' || inputs.evals_snapshot)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      pin-line: ${{ steps.pin.outputs.line }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r line < ci/paseka-evals-snapshots.pin
+          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
+          if ! [[ "$line" =~ $shape ]]; then
+            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
+            exit 1
+          fi
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: paseka-garden, paseka-garden-embed, paseka-engine and paseka-memory
+        run: |
+          mkdir -p out/bin
+          cargo build --release --locked -p paseka-garden --bin paseka-garden
+          cp target/release/paseka-garden out/bin/
+          cargo build --release --locked -p paseka-garden-embed --features native
+          cp target/release/paseka-garden-embed out/bin/
+          cargo build --release --locked -p paseka-engine --bin paseka-engine
+          cp target/release/paseka-engine out/bin/
+          cargo build --release --locked -p paseka-memory --bin paseka-memory
+          cp target/release/paseka-memory out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-snapshot-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+
+  # The S3 rerun: artifact `metrics-evals-snapshot` and a notice per subset.
+  evals-snapshot:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
+  # The night replay: artifact `metrics-night-replay`, or a `model-stage needed` notice.
+  night-replay:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
 
   # ------------------------------------------------------------------ bge-m3, on request
 
