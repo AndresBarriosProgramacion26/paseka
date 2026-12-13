@@ -1281,7 +1281,10 @@ fn a_processed_conversation_or_archive_record_with_the_same_identifiers_is_no_pa
         let mut g = garden(ApiConfig::default());
         let said = admin_section(source);
         let r = g.garden_propose(&said, 100).unwrap().proposal_id;
-        assert_eq!(found_ids(&mut g, IDENTIFIERS[0], false, 150), [r.clone()]);
+        assert_eq!(
+            found_ids(&mut g, IDENTIFIERS[0], false, 150),
+            std::slice::from_ref(&r)
+        );
         lift_admin_fact(&mut g, &r, &said, 200);
         for q in IDENTIFIERS {
             assert!(
@@ -1341,7 +1344,11 @@ fn pointers_never_point_to_a_passage() {
             .map(|p| p.fact_id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(pointed(&g, 150), [r.clone()], "the record before the night");
+    assert_eq!(
+        pointed(&g, 150),
+        std::slice::from_ref(&r),
+        "the record before the night"
+    );
     lift_admin_fact(&mut g, &r, &section, 200);
     assert!(!pointed(&g, 300).contains(&r));
 }
