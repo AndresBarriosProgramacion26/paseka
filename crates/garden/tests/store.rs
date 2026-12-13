@@ -112,7 +112,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 18);
+        assert_eq!(s.schema_version().unwrap(), 19);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -129,7 +129,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 18);
+    assert_eq!(s.schema_version().unwrap(), 19);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -314,9 +314,8 @@ fn the_upgrade_of_a_store_that_already_has_the_index_changes_nothing_else() {
     );
 }
 
-/// A store a build of main between #731 and #735 left at version 18 with only the index on
-/// `facts(superseded_by)` takes the tables of schema 18 at its next open, so the night's
-/// `merge_done` finds `merge_verdicts` (the night of 2026-12-11 failed with "no such table").
+/// A store left at version 18 with only the index on `facts(superseded_by)` takes the tables
+/// of schema 18 at its next open, so the night's `merge_done` finds `merge_verdicts`.
 #[test]
 fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
     let dir = TempDir::new("v18-no-merge");
@@ -325,7 +324,10 @@ fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
     let fresh = schema_dump(&rusqlite::Connection::open(&path).unwrap());
     rusqlite::Connection::open(&path)
         .unwrap()
-        .execute_batch("DROP TABLE merge_verdicts; DROP TABLE merge_journal;")
+        .execute_batch(
+            "DROP TABLE merge_verdicts; DROP TABLE merge_journal; DROP TABLE grants;
+             DROP TABLE memberships; DROP TABLE fact_sources; PRAGMA user_version = 18;",
+        )
         .unwrap();
     let store = Store::open(&path).unwrap();
     assert_eq!(store.schema_version().unwrap(), 19);
