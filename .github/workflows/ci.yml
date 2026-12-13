@@ -35,6 +35,10 @@ jobs:
   # this workflow on a push to main or a manual run (the cut's pull request of main), runs only
   # `changes`: the same tree was checked already (`ci/checked_head.py`, `checked`). Any doubt
   # or error runs everything; a backport is a new commit and runs in full.
+  #
+  # The snapshot evals (`evals-snapshot-bin`, `evals-snapshot`, `night-replay`) run only when a
+  # pull request or a push touches crates/garden, crates/memory or a paseka-evals pin (`evals`);
+  # a manual run, an empty diff or a selector error runs them as well.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -43,6 +47,7 @@ jobs:
       actions: read # find this workflow's runs on the head commit
     outputs:
       docs_only: ${{ steps.select.outputs.docs_only }}
+      evals: ${{ steps.select.outputs.evals }}
       checked: ${{ steps.checked.outputs.checked }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,7 +55,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - id: select
-        name: Docs-only or full run
+        name: Docs-only or full run, snapshot evals or not
         run: python3 -I ci/ci_selection.py "$RUNNER_TEMP/ci-selection.json"
       - id: checked
         name: Head checked on its push
@@ -297,6 +302,12 @@ jobs:
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
+      - name: Unit tests of the paseka-evals pin check
+        timeout-minutes: 2
+        run: python3 ci/test_paseka_evals_pin_check.py
+      - name: Every paseka-evals call is at ci/paseka-evals.pin
+        timeout-minutes: 2
+        run: python3 ci/paseka_evals_pin_check.py .
       # The README and docs/install.md run the scripts of deploy/ they name from a checkout
       # (`deploy/bootstrap.sh --release-dir ...`): each must be mode 100755 in git, else
       # Permission denied.
@@ -672,6 +683,78 @@ jobs:
         env:
           PASEKA_EVALS_DIR: ${{ github.workspace }}/paseka-evals
         run: python3 -m unittest ci.test_release_metrics
+
+  # ADR-0180 section 5 items 1 and 2: the binaries of the snapshot evals, one build each so that no
+  # feature unification changes them, and the pin line of ci/paseka-evals-snapshots.pin. Only when
+  # the change touches the garden, the memory or a paseka-evals pin (`evals` of ci/ci_selection.py).
+  # Informational: no job depends on these three but each other, and none is a required check.
+  evals-snapshot-bin:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.evals == 'true' && needs.changes.outputs.checked != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      pin-line: ${{ steps.pin.outputs.line }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r line < ci/paseka-evals-snapshots.pin
+          shape='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+ [A-Za-z0-9_.-]+ [0-9a-f]{64}$'
+          if ! [[ "$line" =~ $shape ]]; then
+            echo "::error title=evals-snapshot::ci/paseka-evals-snapshots.pin holds no '<owner>/<repo> <tag> <sha256>' line"
+            exit 1
+          fi
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      - name: paseka-garden, paseka-garden-embed, paseka-engine and paseka-memory
+        run: |
+          mkdir -p out/bin
+          cargo build --release --locked -p paseka-garden --bin paseka-garden
+          cp target/release/paseka-garden out/bin/
+          cargo build --release --locked -p paseka-garden-embed --features native
+          cp target/release/paseka-garden-embed out/bin/
+          cargo build --release --locked -p paseka-engine --bin paseka-engine
+          cp target/release/paseka-engine out/bin/
+          cargo build --release --locked -p paseka-memory --bin paseka-memory
+          cp target/release/paseka-memory out/bin/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evals-snapshot-bin
+          path: out/bin/
+          retention-days: 3
+          if-no-files-found: error
+
+  # S3 rerun on the pinned snapshot set with this commit's binaries and the embedder that built
+  # the set's vectors (the called workflow's default model URL and sha256); artifact
+  # `metrics-evals-snapshot` and a notice per subset.
+  evals-snapshot:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/evals-snapshot.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
+
+  # S2 replayed from S1 and the set's night cassette with this commit's binaries: artifact
+  # `metrics-night-replay`, or a `model-stage needed` notice when the set has no cassette or a
+  # prompt changed. It never calls a model.
+  night-replay:
+    needs: evals-snapshot-bin
+    permissions:
+      contents: read # the called workflow checks out paseka-evals
+    uses: pasekahq/paseka-evals/.github/workflows/night-replay.yml@c6760ebb2cfab1b116a5fc1383b395c72995399e # main
+    with:
+      binaries-artifact: evals-snapshot-bin
+      pin-line: ${{ needs.evals-snapshot-bin.outputs.pin-line }}
 
   # ADR-0047 section 8: the ONNX path on the tiny model `ci/garden_onnx.py` writes at run time,
   # with the ONNX Runtime library of the pinned official package (ADR-0047 section 10): the

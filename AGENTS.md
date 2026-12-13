@@ -65,7 +65,11 @@ ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
 2026-12-08). Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
 of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
-`assurance.yml` (job `evals-long`). Evals that call a model run only by hand, among them the
+`assurance.yml` (job `evals-long`). The snapshot evals of ADR-0180 (jobs `evals-snapshot` and
+`night-replay`: the paseka-evals workflows at `ci/paseka-evals.pin` on the snapshot set of
+`ci/paseka-evals-snapshots.pin`, no model call) are informational too: in `ci.yml` when a change
+touches `crates/garden`, `crates/memory` or a paseka-evals pin, in `assurance.yml` also weekly,
+the only jobs of its schedule. Evals that call a model run only by hand, among them the
 night's judge on a real Claude model (workflow `judge-eval.yml`, informational).
 A pushed tag `v*` on `main` or a release branch runs workflow `release.yml`, which publishes the
 GitHub release (ADR-0112) with its build provenance (ADR-0120), then installs it clean by the
