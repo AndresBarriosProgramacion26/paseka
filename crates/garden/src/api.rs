@@ -8,7 +8,8 @@
 //! and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
-//! not forgotten, marked `passage`. A search miss is queued in the
+//! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
+//! person sees and no record; every other method is the owner's. A search miss is queued in the
 //! miss outbox ([`crate::miss`]); a pointers miss is not. The pinned core profile (tier a) is
 //! a file, rendered by [`crate::profile`].
 
@@ -21,7 +22,7 @@ use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime};
+use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -42,10 +43,10 @@ pub struct Found<T> {
     pub lexical_only: bool,
 }
 
-/// Ranked retrieval of current facts and seedbed records that hold at (`valid_at`, `known_at`);
-/// `private` admits private ones.
+/// Ranked retrieval of current facts and seedbed records that hold at the times of its
+/// [`SearchParams`], for their viewer; `include_private` admits private ones.
 pub trait Retriever {
-    /// Up to `k` facts and records with their scores, best first, higher is better.
+    /// Up to `p.k` facts and records with their scores, best first, higher is better.
     ///
     /// # Errors
     ///
@@ -54,10 +55,7 @@ pub trait Retriever {
         &self,
         store: &Store,
         q: &str,
-        k: usize,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<(Indexed, f32)>>, SearchError>;
 
     /// Up to `gate.n` passive pointers that pass `gate`, best first ([`search::pointers`]).
@@ -70,9 +68,7 @@ pub trait Retriever {
         store: &Store,
         q: &str,
         gate: &PointerGate,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<search::Pointer>>, SearchError>;
 
     /// How the night's take hints the facts still waiting (ADR-0096 section 1): `(all,
@@ -83,8 +79,8 @@ pub trait Retriever {
     }
 }
 
-/// The hybrid retriever of [`search`] with the default [`SearchParams`]: RRF of the lexical and,
-/// with an embedder, the dense candidates, reordered by a reranker.
+/// The hybrid retriever of [`search`]: RRF of the lexical and, with an embedder, the dense
+/// candidates, reordered by a reranker.
 pub struct Hybrid {
     dense: Dense,
     reranker: Box<dyn Reranker>,
@@ -205,14 +201,22 @@ impl Hybrid {
     }
 }
 
-fn params(k: usize, valid_at: UnixTime, known_at: UnixTime, private: bool) -> SearchParams {
+/// The default [`SearchParams`] of `k` results at `at` on both axes for `viewer`, private
+/// facts with `private`.
+fn params(k: usize, at: UnixTime, private: bool, viewer: Viewer) -> SearchParams {
     SearchParams {
         k,
-        valid_at,
-        known_at,
         include_private: private,
-        ..SearchParams::at(valid_at)
+        viewer,
+        ..SearchParams::at(at)
     }
+}
+
+/// The viewer a C7 read is made for: the person of its `view`, else the owner.
+fn viewer(view: Option<&c7::View>) -> Viewer {
+    view.map_or(Viewer::Owner, |v| {
+        Viewer::Person(EntityId(v.person.clone()))
+    })
 }
 
 impl Retriever for Hybrid {
@@ -228,15 +232,11 @@ impl Retriever for Hybrid {
         &self,
         store: &Store,
         q: &str,
-        k: usize,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<(Indexed, f32)>>, SearchError> {
-        let p = params(k, valid_at, known_at, private);
         self.retrieve(store, |searcher| {
             Ok(searcher
-                .search(q, &p)?
+                .search(q, p)?
                 .into_iter()
                 .map(|h| (h.id, h.score))
                 .collect())
@@ -248,12 +248,9 @@ impl Retriever for Hybrid {
         store: &Store,
         q: &str,
         gate: &PointerGate,
-        valid_at: UnixTime,
-        known_at: UnixTime,
-        private: bool,
+        p: &SearchParams,
     ) -> Result<Found<Vec<search::Pointer>>, SearchError> {
-        let p = params(gate.n, valid_at, known_at, private);
-        self.retrieve(store, |searcher| search::pointers(searcher, q, &p, gate))
+        self.retrieve(store, |searcher| search::pointers(searcher, q, p, gate))
     }
 }
 
@@ -525,7 +522,7 @@ impl<R: Retriever> Garden<R> {
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
-    /// miss.
+    /// miss. With a `view`, only the facts its person sees and no record (ADR-0181 section 7).
     ///
     /// # Errors
     ///
@@ -541,10 +538,16 @@ impl<R: Retriever> Garden<R> {
                 usize::try_from(k).unwrap_or(MAX_SEARCH_K)
             })
             .clamp(1, MAX_SEARCH_K);
-        let found = self.hits(&req.q, k, req.as_of, req.private, now)?;
+        let at = at(req.as_of, now);
+        let p = params(
+            k,
+            at,
+            req.private.unwrap_or(false),
+            viewer(req.view.as_ref()),
+        );
+        let found = self.hits(&req.q, &p)?;
         let mut facts = Vec::with_capacity(found.hits.len());
         let conflicts = judge::any_open_conflict(&self.store)?;
-        let at = at(req.as_of, now);
         for (hit, score) in found.hits {
             let fact = match hit {
                 Hit::Fact(fact) => fact,
@@ -572,7 +575,7 @@ impl<R: Retriever> Garden<R> {
 
     /// Passive tier: at most three one-line pointers to facts and seedbed records that pass the
     /// [`PointerGate`] of the config, one per entity; never their text. Finding nothing is no
-    /// miss; a trivial prompt gets nothing.
+    /// miss; a trivial prompt gets nothing. With a `view`, only facts its person sees.
     ///
     /// # Errors
     ///
@@ -590,15 +593,13 @@ impl<R: Retriever> Garden<R> {
             n,
             ..self.config.pointers
         };
-        let at = at(req.as_of, now);
-        let found = self.retriever.pointers(
-            &self.store,
-            &req.q,
-            &gate,
-            at,
-            at,
+        let p = params(
+            n,
+            at(req.as_of, now),
             req.private.unwrap_or(false),
-        )?;
+            viewer(req.view.as_ref()),
+        );
+        let found = self.retriever.pointers(&self.store, &req.q, &gate, &p)?;
         let mut pointers = Vec::with_capacity(found.hits.len());
         for p in found.hits {
             let kind = wire_kind(p.kind);
@@ -1371,23 +1372,14 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Facts and records for `q` with their scores, visible to the caller, best first.
-    fn hits(
-        &self,
-        q: &str,
-        k: usize,
-        as_of: Option<f64>,
-        private: Option<bool>,
-        now: UnixTime,
-    ) -> Result<Found<Vec<(Hit, f32)>>, ApiError> {
+    fn hits(&self, q: &str, p: &SearchParams) -> Result<Found<Vec<(Hit, f32)>>, ApiError> {
         if is_trivial_prompt(q) {
             return Ok(Found {
                 hits: Vec::new(),
                 lexical_only: false,
             });
         }
-        let at = at(as_of, now);
-        let private = private.unwrap_or(false);
-        let found = self.retriever.search(&self.store, q, k, at, at, private)?;
+        let found = self.retriever.search(&self.store, q, p)?;
         let mut out = Vec::with_capacity(found.hits.len());
         for (id, score) in found.hits {
             let id = match id {
@@ -1402,13 +1394,13 @@ impl<R: Retriever> Garden<R> {
             };
             let visible = match fact.sensitivity {
                 Sensitivity::Public => true,
-                Sensitivity::Private | Sensitivity::Secret { .. } => private,
+                Sensitivity::Private | Sensitivity::Secret { .. } => p.include_private,
             };
-            if visible && fact.holds(at, at) {
+            if visible && fact.holds(p.valid_at, p.known_at) {
                 out.push((Hit::Fact(fact), score));
             }
         }
-        out.truncate(k);
+        out.truncate(p.k);
         Ok(Found {
             hits: out,
             lexical_only: found.lexical_only,

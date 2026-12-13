@@ -198,6 +198,7 @@ impl Forget {
             as_of: None,
             private: Some(true),
             no_miss: Some(true),
+            view: None,
         };
         let found = garden.search(&request).map_err(|e| garden_failure(&e))?;
         Ok(found

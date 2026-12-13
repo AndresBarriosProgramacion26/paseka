@@ -408,6 +408,7 @@ fn a_history_hit_answers_without_asking_the_archive_and_the_garden_miss_is_an_or
             as_of: None,
             private: Some(true),
             no_miss: None,
+            view: None,
         }]
     );
 }
@@ -793,6 +794,7 @@ fn a_lifted_hit_is_one_unprocessed_record_of_the_real_garden_however_often_it_is
             as_of: None,
             private: Some(true),
             no_miss: Some(true),
+            view: None,
         })
         .unwrap();
     let records: Vec<Value> = found

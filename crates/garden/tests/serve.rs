@@ -16,7 +16,7 @@ mod support;
 mod tiny_bert;
 
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
@@ -42,7 +42,7 @@ use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store, starting_domain
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
-use support::Scratch;
+use support::{Scratch, parse, read_all, request, served};
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 
@@ -174,44 +174,6 @@ fn start_with(scratch: &Scratch, extra: &str) -> Daemon {
         Started::Ready(daemon) => daemon,
         Started::Exited(code, stderr) => panic!("daemon exited {code:?}: {stderr}"),
     }
-}
-
-/// Reads to the end of the connection; a reset after the answer also ends it.
-fn read_all(stream: &mut UnixStream) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => return out,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return out,
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                panic!("read: no answer within the stream's timeout: {e}")
-            }
-            Err(e) => panic!("read: {e}"),
-        }
-    }
-}
-
-/// The status and body of one answer.
-fn parse(raw: &[u8]) -> (u16, Vec<u8>) {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&raw[..end]).unwrap();
-    assert!(head.contains("\r\nConnection: close"), "{head}");
-    let status = head["HTTP/1.1 ".len().."HTTP/1.1 ".len() + 3]
-        .parse()
-        .unwrap();
-    (status, raw[end + 4..].to_vec())
-}
-
-fn request(target: &str, body: &[u8]) -> Vec<u8> {
-    let mut out = format!(
-        "POST {target} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    )
-    .into_bytes();
-    out.extend_from_slice(body);
-    out
 }
 
 /// Sends `raw` on a new connection to `socket` and returns the answer, waiting for it at most
@@ -478,11 +440,8 @@ fn serve_pair(
 ) -> (u16, Vec<u8>) {
     let garden = open(&settings(store), None).unwrap();
     setup(&garden);
-    let (mut client, server) = UnixStream::pair().unwrap();
-    client.write_all(sent).unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), SystemClock).serve(server);
-    parse(&read_all(&mut client))
+    let mut server = Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), SystemClock);
+    served(&mut server, sent)
 }
 
 #[test]
@@ -973,6 +932,7 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
             as_of: None,
             private: None,
             no_miss: None,
+            view: None,
         };
         let mut facts = garden.garden_search(&req, at + 10).unwrap().response.facts;
         assert_eq!(facts.len(), 1, "{q}");

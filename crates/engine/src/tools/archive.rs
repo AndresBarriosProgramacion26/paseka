@@ -168,6 +168,7 @@ impl ArchiveSearch {
             as_of: None,
             private: Some(true),
             no_miss: None,
+            view: None,
         };
         let found = garden.search(&request).map_err(|e| garden_failure(&e))?;
         Ok(found.facts)
