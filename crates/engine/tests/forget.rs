@@ -170,6 +170,7 @@ fn found() -> Vec<c7::Fact> {
         proof_count: None,
         recheck_before_acting: None,
         unprocessed: id.starts_with("seed:").then_some(true),
+        passage: None,
         disputed: None,
         conflicts_with: None,
         conflict_note: None,

@@ -14,9 +14,10 @@
 //! The seedbed holds the day's unprocessed candidates as records (ADR-0055 section 1): rows of
 //! `seedbed`, never deleted, whose only change is setting `processed_at` and `outcome` once. A
 //! non-secret record is the row `-seq` of `fact_fts`, so one lexical query ranks records among
-//! facts; a record never gets a vector. A record is forgotten while one of its rows of
-//! `seed_marks` is not lifted, and the marks are never deleted; the facts a forgotten ref
-//! reaches wait in `forget_queue` until the night closes them with no new version and marks
+//! facts; a record never gets a vector. After its processing a record from a curated document
+//! stays in that query as a passage (`document_record`). A record is forgotten while one of its
+//! rows of `seed_marks` is not lifted, and the marks are never deleted; the facts a forgotten
+//! ref reaches wait in `forget_queue` until the night closes them with no new version and marks
 //! the row taken (ADR-0051 section 5).
 //!
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
@@ -574,6 +575,9 @@ const SEED_VISIBLE: &str = visible!("s");
 const SEED_KEPT: &str =
     "NOT EXISTS (SELECT 1 FROM seed_marks m WHERE m.seed = s.seq AND m.lifted_at IS NULL)";
 
+/// A seedbed record over alias `s` the night processed at or before `?2` = `known_at`.
+const SEED_PROCESSED: &str = "s.processed_at <= ?2";
+
 const SEED_COLS: &str = "s.seq, s.candidate, s.entity, s.conflicts_with, s.sensitivity, \
     s.written_at, s.valid_from, s.valid_to, s.expires_at, s.processed_at, s.outcome";
 
@@ -695,6 +699,29 @@ pub struct ResidentVector {
 /// night lifted from past conversations rather than what the owner curated.
 pub const HISTORY_REF_PREFIX: &str = "archive:";
 
+/// The `source_ref` prefixes of evidence that is no curated document: the history archive, the
+/// session journal, the seedbed, a message, a chat, an import and an internet page.
+const NOT_DOCUMENT_PREFIXES: [&str; 8] = [
+    HISTORY_REF_PREFIX,
+    "c8:",
+    "seed:",
+    "msg:",
+    "chat:",
+    "import:",
+    "http:",
+    "https:",
+];
+
+/// SQL over the seedbed record alias `s`: true when its candidate comes from a curated document,
+/// a `source_ref` that starts with none of `NOT_DOCUMENT_PREFIXES`.
+fn document_record() -> String {
+    // SQLite is built without JSON functions; serde writes the candidate's field as
+    // `"source_ref":"<ref>`, which a quote escaped inside another string never forms.
+    NOT_DOCUMENT_PREFIXES
+        .map(|p| format!("instr(s.candidate, '\"source_ref\":\"{p}') = 0"))
+        .join(" AND ")
+}
+
 /// What a row of `fact_fts` indexes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Indexed {
@@ -737,6 +764,16 @@ pub struct SeedRecord {
     pub expires_at: Option<UnixTime>,
     /// When the night stage processed it and the edge's answers.
     pub processed: Option<(UnixTime, Vec<c7::ProposeResponse>)>,
+}
+
+impl SeedRecord {
+    /// Whether the night processed it at or before `known_at`: a record [`Store::lexical`]
+    /// returns then is a passage of a curated document.
+    pub fn processed_by(&self, known_at: UnixTime) -> bool {
+        self.processed
+            .as_ref()
+            .is_some_and(|(at, _)| *at <= known_at)
+    }
 }
 
 /// A ref `forget` takes (ADR-0051 section 5). Each reaches the current facts whose
@@ -2013,9 +2050,10 @@ impl Store {
     /// FTS5 search over fact text and the entity's name and aliases, and over seedbed records,
     /// as written, as Russian stems and transliterated: the best `k` facts and records that hold
     /// at (`valid_at`, `known_at`), best first, score = -bm25 (higher is better). A record holds
-    /// from its writing until its processing, within its valid interval and before its expiry,
-    /// and is left out while it is forgotten. Private ones only with `include_private`; secrets
-    /// never.
+    /// from its writing until its processing, within its valid interval and before its expiry;
+    /// a record from a curated document processed by `known_at` holds as a passage at any
+    /// `valid_at`. A forgotten record is left out. Private ones only with `include_private`;
+    /// secrets never.
     ///
     /// # Errors
     ///
@@ -2075,9 +2113,10 @@ impl Store {
              LEFT JOIN seedbed s ON s.seq = -fact_fts.rowid
              WHERE fact_fts MATCH ?4
                AND ((f.seq IS NOT NULL AND {HOLDS} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6))
-                 OR (?6 IS NULL AND s.seq IS NOT NULL AND {SEED_HOLDS} AND {SEED_VISIBLE}
-                     AND {SEED_KEPT}))
-             ORDER BY rank, fact_fts.rowid LIMIT ?5"
+                 OR (?6 IS NULL AND s.seq IS NOT NULL AND {SEED_VISIBLE} AND {SEED_KEPT}
+                     AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document}))))
+             ORDER BY rank, fact_fts.rowid LIMIT ?5",
+            document = document_record(),
         );
         let entity = entity.map(|e| e.0.as_str());
         let mut st = self.conn.prepare(&sql)?;
@@ -4060,8 +4099,8 @@ fn entity_names(c: &Connection, e: &EntityId) -> Result<String, StoreError> {
     )?)
 }
 
-/// Rewrites the index rows of the facts about `e` and of the unprocessed records resolved to it
-/// with its current name and aliases.
+/// Rewrites the index rows of the facts about `e` and of the records resolved to it that
+/// `reindex_seeds` rewrites with its current name and aliases.
 fn reindex_entity(tx: &Connection, e: &EntityId) -> Result<(), StoreError> {
     let names = entity_names(tx, e)?;
     let rows: Vec<(i64, String)> = tx
@@ -4075,13 +4114,15 @@ fn reindex_entity(tx: &Connection, e: &EntityId) -> Result<(), StoreError> {
     reindex_seeds(tx, e, e)
 }
 
-/// Rewrites the index rows of the unprocessed non-secret records resolved to `of` with the
-/// names of `named_by`. Processed records keep theirs: they answer only requests before their
-/// processing.
+/// Rewrites the index rows of the non-secret records resolved to `of`, unprocessed or from a
+/// curated document, with the names of `named_by`. Other processed records keep theirs: they
+/// answer only requests before their processing.
 fn reindex_seeds(tx: &Connection, of: &EntityId, named_by: &EntityId) -> Result<(), StoreError> {
     let sql = format!(
         "SELECT {SEED_COLS} FROM seedbed s
-         WHERE s.processed_at IS NULL AND s.entity = ?1 AND s.sensitivity != 'secret'"
+         WHERE (s.processed_at IS NULL OR {document}) AND s.entity = ?1
+           AND s.sensitivity != 'secret'",
+        document = document_record(),
     );
     for r in query_seeds(tx, &sql, [&of.0])? {
         tx.execute("DELETE FROM fact_fts WHERE rowid = ?1", [-r.seq])?;
