@@ -1,15 +1,9 @@
-"""A head is stopped only when it is dead, never because a clock ran out.
-
-The dispatcher samples every running head run that has a unit (a vendor head's worker, reviewer or panel run; not a
-script card and not an external executor) at most once per CHECK_S: the size of its `head.log`, and the summed CPU
-time (utime+stime) and I/O byte counts of the unit's processes but its runner, read through `inspect.Probe`. Any
-change from the last sample is activity. With no activity for `quiet_s`, the run gets one `head_quiet` event, which the
-runner hands to a live head as it does a wait nudge; activity after it starts the count again. With still no activity
-`quiet_s` after that event, the dispatcher stops the unit and ends the run `crashed`, a broken round. A run without a
-unit (the popen launcher) is ended only when its process is gone. `quiet_s = 0` turns the stop off."""
+"""A head is stopped only when it is dead, never because a clock ran out: a head with a command in flight is waiting,
+and one with no command is dead after `quiet_s` without activity and `quiet_s` more after its `head_quiet` event.
+The behaviour is described in RESULTS_AND_GATES.md, the dead-head stop."""
 from pathlib import Path
 
-from . import store
+from . import store, wait_nudge
 
 DEFAULTS = {'quiet_s': 1200}
 CHECK_S = 60
@@ -33,8 +27,9 @@ def config(cfg):
 
 
 def sample(probe, run):
-    """[head.log bytes, CPU ticks, I/O bytes] of the run: the CPU and I/O summed over the processes of its unit but
-    its runner, whose heartbeat is no work of the head; the log counts 0 bytes until the runner has opened it."""
+    """{log, cpu, io, command} of the run: head.log bytes (0 until the runner has opened it), the CPU ticks and I/O
+    bytes summed over its unit's processes but its runner, whose heartbeat is no work of the head, and the command in
+    flight as `wait_nudge.longest` reports it ({pid, cmdline, cpu}, None when there is none)."""
     cpu = io = 0
     _, pids = probe.unit_pids(run['unit'])
     for pid in pids:
@@ -44,12 +39,17 @@ def sample(probe, run):
         if used is not None:
             cpu, io = cpu + used[0], io + used[1]
     log = Path(run['run_dir']) / 'head.log'
-    return [log.stat().st_size if log.is_file() else 0, cpu, io]
+    command = wait_nudge.longest(probe, run)
+    return {'log': log.stat().st_size if log.is_file() else 0, 'cpu': cpu, 'io': io,
+            'command': None if command is None else {k: command[k] for k in ('pid', 'cmdline', 'cpu')}}
 
 
 def state(conn, run_id):
-    """The run's last sample and times {sample, active_at, quiet_at, checked_at}, None before its first check."""
-    return store.meta_get(conn, f'{KEY}{run_id}')[0]
+    """The run's record {sample, active_at, quiet_at, busy_at, checked_at}, None before its first check or for a record
+    of another shape. `busy_at`: the last check at which the command in flight used CPU time or head.log grew, None
+    while neither did since a check first saw that command."""
+    record = store.meta_get(conn, f'{KEY}{run_id}')[0]
+    return record if record is not None and isinstance(record['sample'], dict) else None
 
 
 def forget_ended(conn):
@@ -63,12 +63,14 @@ def forget_ended(conn):
 
 
 def step(conn, section, run, current, now):
-    """Inside a tx: record the run's sample `current` taken at `now`. Returns 'quiet' when this check journaled its
-    `head_quiet` event, 'stop' when the run stayed quiet `quiet_s` past that event, else None."""
+    """Inside a tx: record the run's sample `current` taken at `now`; a command in flight is activity. Returns 'quiet'
+    when this check journaled its `head_quiet` event, 'stop' when the run stayed quiet `quiet_s` past that event, else
+    None."""
     prior = state(conn, run['id'])
     quiet_s = section['quiet_s']
-    if prior is None or prior['sample'] != current:
-        new, verdict = {'sample': current, 'active_at': now, 'quiet_at': None}, None
+    if prior is None or current['command'] is not None or prior['sample'] != current:
+        new = {'sample': current, 'active_at': now, 'quiet_at': None, 'busy_at': busy_at(prior, current, now)}
+        verdict = None
     elif prior['quiet_at'] is None and now - prior['active_at'] >= quiet_s:
         minutes = int((now - prior['active_at']) // 60)
         store.event(conn, run['card_id'], 'head_quiet', {
@@ -80,6 +82,33 @@ def step(conn, section, run, current, now):
         verdict = 'stop' if prior['quiet_at'] is not None and now - prior['quiet_at'] >= quiet_s else None
     store.meta_set(conn, f"{KEY}{run['id']}", dict(new, checked_at=now))
     return verdict
+
+
+def busy_at(prior, current, now):
+    """The `busy_at` of the sample `current` after the record `prior`."""
+    command = current['command']
+    before = prior['sample']['command'] if prior is not None else None
+    if command is None or before is None or (before['pid'], before['cmdline']) != (command['pid'], command['cmdline']):
+        return None
+    if before['cpu'] != command['cpu'] or prior['sample']['log'] != current['log']:
+        return now
+    return prior['busy_at']
+
+
+def silent(conn, run_id, command, since):
+    """Whether `command` used no CPU time and the run's head.log did not grow at any check after `since`; None when
+    the run's last check saw another command or there is none (a turn, `quiet_s = 0`)."""
+    prior = state(conn, run_id)
+    seen = prior['sample']['command'] if prior is not None else None
+    if seen is None or (seen['pid'], seen['cmdline']) != (command['pid'], command['cmdline']):
+        return None
+    return prior['busy_at'] is None or prior['busy_at'] <= since
+
+
+def quiet(conn, run_id):
+    """Whether the run's last check found its head quiet `quiet_s`: no activity and no command in flight."""
+    prior = state(conn, run_id)
+    return prior is not None and prior['quiet_at'] is not None
 
 
 def due(conn, run_id, now):

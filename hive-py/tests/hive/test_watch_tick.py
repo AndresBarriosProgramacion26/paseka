@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 from test_hive import env  # noqa: F401
+from test_inspect import running, unit, UPTIME
+from test_wait_nudge import head, uptime
 from hive import api, heads, store, watch
 from hive import watch_gate as wg
 
@@ -317,6 +319,75 @@ def test_failed_child_leaves_items_owed_and_next_tick_retries_once(world, failur
     assert world.handed(second) == [('upstream:issue', 'changed', 'news')]
     assert world.tick(job)['action'] == 'wait-active'
     assert len(world.live_children(job)) == 1
+
+
+def head_run(world, monkeypatch, child):
+    """The child's worker head runs `sleep 3600` in a unit under a fake cgroup and /proc tree, its dispatcher on the
+    tick's clock with a stop that succeeds."""
+    tmp = world.tmp
+    head(tmp, age=0, argv=('sleep', '3600'))
+    rid = running(world.conn, child['id'], 'hive-run-9', 500)
+    run_dir = tmp / 'run'
+    run_dir.mkdir()
+    (run_dir / 'head.log').write_text('')
+    world.conn.execute('UPDATE runs SET run_dir=? WHERE id=?', (str(run_dir), rid))
+    for name, value in (('cgroup_root', tmp / 'cg'), ('proc_root', tmp / 'proc'), ('clock', lambda: world.now),
+                        ('stop_unit', lambda r: None)):
+        monkeypatch.setattr(world.d, name, value, raising=False)
+    return rid
+
+
+def checks(world, seconds, start):
+    """The dispatcher's activity checks each minute for `seconds`, the fake uptime moving with the tick's clock."""
+    for _ in range(seconds // 60):
+        world.now += 60
+        uptime(world.tmp, UPTIME + world.now - start)
+        world.d.stop_quiet_heads()
+
+
+def test_a_child_whose_head_works_past_the_lease_stays_active_until_the_dead_head_stop_ends_it(world, monkeypatch):
+    job = world.job()
+    world.start(job, ('upstream:issue', 'open'))
+    world.emit(('upstream:issue', 'closed'))
+    world.tick(job)
+    [first] = world.children(job)
+    rid = head_run(world, monkeypatch, first)
+    start = world.now
+    checks(world, 4200, start)                         # past the 4000 s lease, the head waits on its command
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('active', 'wait-active')
+    assert api.card_row(world.conn, first['id'])['state'] == 'running'
+    unit(world.tmp, 'hive-run-9', [500, 501])          # the command ends and the head goes quiet for good
+    checks(world, 2460, start)
+    run = world.conn.execute('SELECT status, error FROM runs WHERE id=?', (rid,)).fetchone()
+    assert run['status'] == 'crashed' and 'after a head_quiet nudge' in run['error']
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('abandoned', 'wake')
+    assert api.card_row(world.conn, first['id'])['state'] == 'cancelled'
+    [second] = world.live_children(job)
+    assert world.handed(second) == [('upstream:issue', 'changed', 'news')]
+
+
+def test_a_child_whose_head_is_quiet_at_lease_expiry_is_abandoned_and_its_head_stopped(world, monkeypatch):
+    from hive.dispatcher import Dispatcher
+    stopped = []
+    monkeypatch.setattr(Dispatcher, 'kill', lambda self, r: stopped.append(r['id']))
+    monkeypatch.setattr(Dispatcher, 'alive', lambda self, r: r['id'] not in stopped)
+    job = world.job()
+    world.start(job, ('upstream:issue', 'open'))
+    world.emit(('upstream:issue', 'closed'))
+    world.tick(job)
+    [first] = world.children(job)
+    rid = head_run(world, monkeypatch, first)
+    start = world.now
+    checks(world, 2400, start)
+    unit(world.tmp, 'hive-run-9', [500, 501])          # no command, no activity: head_quiet, the stop not yet due
+    checks(world, 1800, start)
+    assert [e['data']['run'] for e in api.get(world.conn, first['id'])['events'] if e['kind'] == 'head_quiet'] == [rid]
+    assert world.conn.execute('SELECT status FROM runs WHERE id=?', (rid,)).fetchone()['status'] == 'running'
+    summary = world.tick(job)
+    assert (summary['settled']['outcome'], summary['action']) == ('abandoned', 'wake')
+    assert api.card_row(world.conn, first['id'])['state'] == 'cancelled' and stopped == [rid]
 
 
 def test_child_done_between_expiry_and_cancel_settles_instead_of_failing_tick(world, monkeypatch):

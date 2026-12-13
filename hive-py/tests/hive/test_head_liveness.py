@@ -1,5 +1,6 @@
-"""No head ends because its step's timeout passed. A head with a unit that shows no activity for `quiet_s` gets one
-`head_quiet` event; one still quiet `quiet_s` after it is stopped as crashed (hive/head_liveness.py)."""
+"""No head ends because its step's timeout passed. A head with a unit that shows no activity and runs no command for
+`quiet_s` gets one `head_quiet` event; one still quiet `quiet_s` after it is stopped as crashed. A head waiting on a
+command is never quiet (hive/head_liveness.py)."""
 import os
 import shutil
 import time
@@ -39,11 +40,17 @@ def claim(conn, d, cid):
     return conn.execute('SELECT * FROM runs WHERE id=?', (run['id'],)).fetchone()
 
 
-def started(conn, d, tmp_path, title, step=2):
-    """A Claude head card launched and claimed, its unit holding the runner, the head and one command just started."""
+def started(conn, d, tmp_path, title, step=2, argv=('make', '-j2')):
+    """A Claude head card launched and claimed, its unit holding the runner, the head and the command `argv` just
+    started, or no command when `argv` is None."""
     cid = mk(conn, title, step=step, assignee='claude', executors=heads.executors(d.cfg))
     d.tick()
-    head(tmp_path, age=0, argv=('make', '-j2'))
+    if argv is None:
+        head(tmp_path, age=0)
+        shutil.rmtree(tmp_path / 'proc' / str(COMMAND))
+        unit(tmp_path, UNIT, [RUNNER, HEAD])
+    else:
+        head(tmp_path, age=0, argv=argv)
     return cid, claim(conn, d, cid)
 
 
@@ -114,7 +121,7 @@ def test_a_quiet_head_gets_one_head_quiet_then_is_stopped_as_crashed_and_retried
     cfg, conn, d, now = hive
     cfg['max_rounds'] = 100
     assert cfg['head_liveness']['quiet_s'] == 1200
-    cid, first = started(conn, d, tmp_path, '[ok] head hangs on a dead stream')
+    cid, first = started(conn, d, tmp_path, '[ok] head hangs on a dead stream', argv=None)
     append(first, 'working')
     for at in range(0, 1200, 300):                         # the first sample, then no change
         tick_at(d, now, tmp_path, at)
@@ -146,26 +153,49 @@ def test_a_quiet_head_gets_one_head_quiet_then_is_stopped_as_crashed_and_retried
     assert d.stopped == [UNIT, UNIT] and len(quiet(conn, cid)) == 2
 
 
+def test_a_head_blocked_on_a_silent_command_is_nudged_every_interval_and_never_stopped(hive, tmp_path):
+    cfg, conn, d, now = hive
+    assert (cfg['head_liveness']['quiet_s'], cfg['head_wait_nudge']['interval_s']) == (1200, 1200)
+    cid, run = started(conn, d, tmp_path, '[ok] head waits on a sleep', argv=('sleep', '3600'))
+    for at in range(60, 3901, 60):                         # more than three quiet windows, no output, no CPU
+        tick_at(d, now, tmp_path, at)
+    nudges = [e['data'] for e in events_of(conn, cid, 'wait_nudge')]
+    assert [(n['pid'], n['count'], n['silent']) for n in nudges] == [(COMMAND, 1, True), (COMMAND, 2, True),
+                                                                      (COMMAND, 3, True)]
+    assert 'it was silent: it used no CPU time and your log did not grow' in nudges[-1]['text']
+    assert (quiet(conn, cid), reaped(conn, cid), d.stopped, d.killed) == ([], [], [], [])
+    assert (run_of(conn, cid, 1)['status'], api.get(conn, cid)['state']) == ('running', 'running')
+    shutil.rmtree(tmp_path / 'proc' / str(COMMAND))       # the sleep ends; the quiet count starts there
+    unit(tmp_path, UNIT, [RUNNER, HEAD])
+    for at in range(3960, 3960 + 1200, 60):
+        tick_at(d, now, tmp_path, at)
+    assert quiet(conn, cid) == []
+    tick_at(d, now, tmp_path, 3960 + 1200)
+    assert [q['quiet_s'] for q in quiet(conn, cid)] == [1200]
+
+
 @pytest.mark.parametrize('signal', ['log', 'cpu', 'io'])
 def test_activity_after_the_head_quiet_starts_the_count_again(hive, tmp_path, signal):
     cfg, conn, d, now = hive
-    cid, run = started(conn, d, tmp_path, '[ok] head wakes after the nudge')
+    cid, run = started(conn, d, tmp_path, '[ok] head wakes after the nudge', argv=None)
     for at in range(0, 1201, 300):
         tick_at(d, now, tmp_path, at)
     assert len(quiet(conn, cid)) == 1
     if signal == 'log':
         append(run, 'back at work')
     else:
-        proc(tmp_path, COMMAND, HEAD, ['make', '-j2'], 1500, **{signal: 7})
+        proc(tmp_path, HEAD, RUNNER, ['vendor-cli', '--print'], 2990, **{signal: 7})
     for at in range(1500, 2701, 300):
         tick_at(d, now, tmp_path, at)
     assert (d.stopped, run_of(conn, cid, 1)['status'], len(quiet(conn, cid))) == ([], 'running', 2)
     assert quiet(conn, cid)[-1]['quiet_s'] == 1200
 
 
-def test_the_runner_of_a_head_is_no_activity_of_its_head(hive, tmp_path):
+@pytest.mark.parametrize('pids', [[RUNNER, HEAD], [RUNNER]])
+def test_the_runner_of_a_head_is_neither_activity_nor_a_command_of_its_head(hive, tmp_path, pids):
     cfg, conn, d, now = hive
-    cid, run = started(conn, d, tmp_path, '[ok] only the runner heartbeats')
+    cid, run = started(conn, d, tmp_path, '[ok] only the runner heartbeats', argv=None)
+    unit(tmp_path, UNIT, pids)
     for at in range(0, 1201, 300):
         proc(tmp_path, RUNNER, 1, ['python', '-m', 'hive.runner'], 3000 + at, cpu=at, io=at * 10)
         tick_at(d, now, tmp_path, at)
@@ -176,7 +206,7 @@ def test_a_stop_that_cannot_be_queued_is_journaled_and_tried_at_the_next_check(h
     cfg, conn, d, now = hive
     errors = ['systemctl exit 1: bus gone', None]
     d.stop_unit = lambda r: d.stopped.append(r['unit']) or errors[len(d.stopped) - 1]
-    cid, run = started(conn, d, tmp_path, '[ok] head hangs, bus gone')
+    cid, run = started(conn, d, tmp_path, '[ok] head hangs, bus gone', argv=None)
     for at in range(0, 2401, 300):
         tick_at(d, now, tmp_path, at)
     assert run_of(conn, cid, 1)['status'] == 'running'
@@ -191,7 +221,7 @@ def test_a_stop_that_cannot_be_queued_is_journaled_and_tried_at_the_next_check(h
 def test_quiet_s_zero_and_a_run_without_a_unit_are_never_stopped_for_quiet(hive, tmp_path):
     cfg, conn, d, now = hive
     cfg['head_liveness'] = {'quiet_s': 0}
-    cid, run = started(conn, d, tmp_path, '[ok] quiet, the stop is off')
+    cid, run = started(conn, d, tmp_path, '[ok] quiet, the stop is off', argv=None)
     for at in range(0, 3601, 600):
         tick_at(d, now, tmp_path, at)
     assert (quiet(conn, cid), d.stopped, run_of(conn, cid, 1)['status']) == ([], [], 'running')
