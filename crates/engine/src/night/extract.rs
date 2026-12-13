@@ -38,6 +38,7 @@ the date the file was saved or imported, never a reason to date a fact later tha
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the record is of the fact.
+- about: one of owner, person, world, assistant, outsider, as defined below.
 
 Keep the subject of the clause each fact comes from. A vacancy, offer, plan, option, \
 comparison or a remark that something would be compatible with something else is a fact about \
@@ -45,6 +46,14 @@ that vacancy, offer or plan, written on its own entity; it is never a current-st
 attribute such as employer about the owner or about the thing it is compared with. Do not \
 merge clauses about different subjects into one fact, and do not make the owner the subject of \
 something the record does not say is his.
+
+Give every candidate the subject it is about: owner for the owner themself; person for someone \
+in the owner's life, named by the entity; world for a place, item, event or other thing of the \
+owner's life; assistant for the assistant's own operation, its servers, deployments, code \
+changes, cards, jobs, tokens, credentials' expiry, disk and backups; outsider for a person or \
+family the owner only discussed, helped with a document or read about, with no stated tie to the \
+owner. A fact about someone else's relatives, age or plans is written on that person's entity, \
+never on the owner's entity.
 
 Give an empty candidates list for a record that holds no lasting fact (a greeting, a passing \
 remark, a question, a finished errand) or that only repeats another record of the input. \
@@ -55,7 +64,8 @@ in the stash, so a fact may only say that such a secret exists and what it is fo
 Answer with one JSON object and nothing else, naming every record of the input exactly once and \
 using no other keys:
 {\"records\":[{\"ref\":\"seed:1\",\"candidates\":[{\"entity\":\"Ada Example\",\"kind\":\"person\",\
-\"fact\":\"Ada Example lives at 9 Sample Road.\",\"attribute\":\"address\",\"confidence\":0.9}]}]}";
+\"fact\":\"Ada Example lives at 9 Sample Road.\",\"attribute\":\"address\",\"confidence\":0.9,\
+\"about\":\"person\"}]}]}";
 
 /// The system prompt of stage c, the history.
 pub const HISTORY_SYSTEM: &str = "\
@@ -81,6 +91,7 @@ a relative date counts from the message's time, or from the date of the entry th
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the session is of the fact.
+- about: one of owner, person, world, assistant, outsider, as defined below.
 
 Keep the subject of the clause each fact comes from. A vacancy, offer, plan, option, \
 comparison or a remark that something would be compatible with something else is a fact about \
@@ -88,6 +99,14 @@ that vacancy, offer or plan, written on its own entity; it is never a current-st
 attribute such as employer about the owner or about the thing it is compared with. Do not \
 merge clauses about different subjects into one fact, and do not make the owner the subject of \
 something the record does not say is his.
+
+Give every candidate the subject it is about: owner for the owner themself; person for someone \
+in the owner's life, named by the entity; world for a place, item, event or other thing of the \
+owner's life; assistant for the assistant's own operation, its servers, deployments, code \
+changes, cards, jobs, tokens, credentials' expiry, disk and backups; outsider for a person or \
+family the owner only discussed, helped with a document or read about, with no stated tie to the \
+owner. A fact about someone else's relatives, age or plans is written on that person's entity, \
+never on the owner's entity.
 
 Phone numbers, e-mail and street addresses and other contacts are ordinary facts: write them \
 as text. Never write a password, token, key or card number into a fact: the owner keeps those \
@@ -99,7 +118,7 @@ characters, in the session's main language, without secret values.
 Answer with one JSON object and nothing else, using no other keys:
 {\"summary\":\"...\",\"candidates\":[{\"entity\":\"Ada Example\",\"kind\":\"person\",\
 \"fact\":\"Ada Example moved to Sample Town.\",\"message\":3,\"attribute\":\"home_city\",\
-\"confidence\":0.8}]}";
+\"confidence\":0.8,\"about\":\"person\"}]}";
 
 /// Most characters of a candidate's fact the night proposes.
 pub const MAX_FACT_CHARS: usize = 1_200;
@@ -125,8 +144,40 @@ pub struct Candidate {
     pub ttl_kind: Option<TtlKind>,
     /// The model's confidence.
     pub confidence: Option<f64>,
+    /// Whom or what the fact is about.
+    pub about: About,
     /// Stage c: the number of the message that states it, from 1.
     pub message: Option<usize>,
+}
+
+/// Whom or what a candidate's fact is about, as the model classed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// The owner themself.
+    Owner,
+    /// Someone in the owner's life, named by the entity.
+    Person,
+    /// A place, item, event or other thing of the owner's life.
+    World,
+    /// The assistant's own operation and infrastructure.
+    Assistant,
+    /// A person or family the owner only discussed, with no stated tie to the owner.
+    Outsider,
+}
+
+impl About {
+    /// The value of `text`; `None` for any other word.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "owner" => Some(Self::Owner),
+            "person" => Some(Self::Person),
+            "world" => Some(Self::World),
+            "assistant" => Some(Self::Assistant),
+            "outsider" => Some(Self::Outsider),
+            _ => None,
+        }
+    }
 }
 
 /// The answer of a stage c call: the session's summary and its candidates. The summary is the
@@ -248,7 +299,7 @@ fn required_text(map: &Map<String, Value>, key: &str) -> Result<String, Malforme
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
 /// stage a.
 fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malformed> {
-    const KEYS: [&str; 9] = [
+    const KEYS: [&str; 10] = [
         "entity",
         "kind",
         "fact",
@@ -257,13 +308,14 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malfor
         "valid_to",
         "ttl_kind",
         "confidence",
+        "about",
         "message",
     ];
     let map = value.as_object().ok_or("candidate is not an object")?;
     let keys = if messages.is_some() {
         &KEYS[..]
     } else {
-        &KEYS[..8]
+        &KEYS[..9]
     };
     only(map, keys, "candidate has an unknown key")?;
     let kind: EntityKind = serde_json::from_value(Value::String(required_text(map, "kind")?))
@@ -291,6 +343,8 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malfor
                 .ok_or("candidate confidence is not in [0, 1]")?,
         ),
     };
+    let about = optional_text(map, "about")?.ok_or("candidate lacks about")?;
+    let about = About::parse(&about).ok_or("candidate about is unknown")?;
     let message = match messages {
         None => None,
         Some(count) => {
@@ -314,6 +368,7 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malfor
         valid_to: date("valid_to", true)?,
         ttl_kind,
         confidence,
+        about,
         message,
     })
 }
@@ -546,7 +601,7 @@ mod tests {
 {"records":[{"ref":"seed:2","candidates":[]},
  {"ref":"seed:1","candidates":[{"entity":"Ada Example","kind":"person",
   "fact":"Ada Example lives at 9 Sample Road.","attribute":"address",
-  "valid_from":"2024-05-01","valid_to":"2024-05-31","ttl_kind":"contacts","confidence":0.9}]}]}
+  "valid_from":"2024-05-01","valid_to":"2024-05-31","ttl_kind":"contacts","confidence":0.9,"about":"person"}]}]}
 ```"#;
         let parsed = parse_seed(answer, &refs(&["seed:1", "seed:2"])).unwrap();
         assert_eq!(parsed[1], Vec::new());
@@ -558,6 +613,7 @@ mod tests {
         assert_eq!(c.valid_to, Some(1_717_199_999.0));
         assert_eq!(c.ttl_kind, Some(TtlKind::Contacts));
         assert_eq!(c.confidence, Some(0.9));
+        assert_eq!(c.about, About::Person);
         assert_eq!(c.message, None);
     }
 
@@ -565,7 +621,7 @@ mod tests {
     fn a_seed_answer_that_breaks_the_schema_is_malformed() {
         let two = refs(&["seed:1", "seed:2"]);
         let one = refs(&["seed:1"]);
-        let ok = r#"{"entity":"A","kind":"person","fact":"A is."}"#;
+        let ok = r#"{"entity":"A","kind":"person","fact":"A is.","about":"owner"}"#;
         for (answer, refs) in [
             ("not json", &one),
             ("[1]", &one),
@@ -579,23 +635,31 @@ mod tests {
             (r#"{"records":[],"note":"x"}"#, &one),
             (r#"{"records":[{"ref":"seed:1"}]}"#, &one),
             (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"robot","fact":"A"}]}]}"#,
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"robot","fact":"A","about":"owner"}]}]}"#,
                 &one,
             ),
             (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person"}]}]}"#,
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","about":"owner"}]}]}"#,
                 &one,
             ),
             (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","confidence":2}]}]}"#,
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","confidence":2,"about":"owner"}]}]}"#,
                 &one,
             ),
             (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","valid_from":"May"}]}]}"#,
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","valid_from":"May","about":"owner"}]}]}"#,
                 &one,
             ),
             (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","message":1}]}]}"#,
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","message":1,"about":"owner"}]}]}"#,
+                &one,
+            ),
+            (
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A"}]}]}"#,
+                &one,
+            ),
+            (
+                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","about":"boss"}]}]}"#,
                 &one,
             ),
         ] {
@@ -607,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_history_answer_has_a_summary_and_message_numbers() {
-        let answer = r#"{"summary":"Ada moved.","candidates":[{"entity":"Ada","kind":"person","fact":"Ada moved to Sample Town.","message":2,"attribute":null}]}"#;
+        let answer = r#"{"summary":"Ada moved.","candidates":[{"entity":"Ada","kind":"person","fact":"Ada moved to Sample Town.","message":2,"attribute":null,"about":"person"}]}"#;
         let history = parse_history(answer, 2).unwrap();
         assert_eq!(history.summary, "Ada moved.");
         assert_eq!(history.candidates[0].message, Some(2));
@@ -616,7 +680,7 @@ mod tests {
         assert!(parse_history(r#"{"summary":"","candidates":[]}"#, 1).is_err());
         assert!(
             parse_history(
-                r#"{"summary":"s","candidates":[{"entity":"A","kind":"person","fact":"A"}]}"#,
+                r#"{"summary":"s","candidates":[{"entity":"A","kind":"person","fact":"A","about":"owner"}]}"#,
                 1
             )
             .is_err()

@@ -131,7 +131,10 @@ last `total` line:
   stop the run: the walk goes on with the next session, and the session is tried again first on
   each later run.
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
-  `given_up` the sessions given up in this run and `waiting` the sessions still left to try again.
+  `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
+  `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
+  because the model classed them as about the assistant's own operation or about a person outside
+  the owner's life (ADR-0078 section 3).
 
 ```sh
 tail -n 1 <STATE_HOME>/paseka/night/runs/*.jsonl | tail -n 1
