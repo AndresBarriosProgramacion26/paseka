@@ -862,7 +862,11 @@ fn change(store: &Store, row: Row) -> Result<c7::ReconcileChange, EdgeError> {
             .optional()?,
         None => None,
     };
-    let state = if row.undone_at.is_some() {
+    // A link's judgement keeps no `undone_at` (the table allows it only on applied rows): it is
+    // undone once its link is gone.
+    let unlinked = row.applied == c7::ReconcileApplied::NotApplied
+        && !store.links(&row.fact)?.iter().any(|l| l.other == row.hint);
+    let state = if row.undone_at.is_some() || unlinked {
         c7::ChangeState::Undone
     } else if row.applied == c7::ReconcileApplied::Contradiction {
         if status.as_deref() == Some("queued") {
@@ -964,8 +968,8 @@ pub fn review(
 /// writes the retracted new fact back as a current copy and withdraws its proof row; a
 /// supersede writes the retracted earlier fact back as a current copy and closes the slices of
 /// it the retraction kept; a contradiction withdraws its open digest item; a link of a pair of
-/// different visibility is removed. The pair, and the copy with the other fact, are then kept
-/// apart from the judge. Returns the change as it now stands.
+/// different visibility is removed, which alone marks it undone. The pair, and the copy with the
+/// other fact, are then kept apart from the judge. Returns the change as it now stands.
 ///
 /// # Errors
 ///
@@ -1058,10 +1062,12 @@ pub fn undo(
             c7::ReconcileApplied::Stale => return Err(cannot()),
         }
         keep(store.conn(), &r.fact, &r.hint, now)?;
-        store.conn().execute(
-            "UPDATE reconcile_judgement SET undone_at = ?2, restored = ?3 WHERE id = ?1",
-            params![id, now, restored.as_ref().map(|f| f.0.as_str())],
-        )?;
+        if r.applied != c7::ReconcileApplied::NotApplied {
+            store.conn().execute(
+                "UPDATE reconcile_judgement SET undone_at = ?2, restored = ?3 WHERE id = ?1",
+                params![id, now, restored.as_ref().map(|f| f.0.as_str())],
+            )?;
+        }
         bump(store.conn(), &format!("undone_{}", r.relation.as_str()), 1)?;
         let raw = store.conn().query_row(&sql, params![id, LINKED], row)?;
         Ok(change(store, decode(raw)?)?)
