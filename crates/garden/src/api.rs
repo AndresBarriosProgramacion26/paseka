@@ -7,7 +7,8 @@
 //! search `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict`
 //! and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
-//! forgotten, marked `unprocessed`. A search miss is queued in the
+//! forgotten, marked `unprocessed`; search also with the processed records of curated documents
+//! not forgotten, marked `passage`. A search miss is queued in the
 //! miss outbox ([`crate::miss`]); a pointers miss is not. The pinned core profile (tier a) is
 //! a file, rendered by [`crate::profile`].
 
@@ -519,7 +520,8 @@ impl<R: Retriever> Garden<R> {
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
     /// them at `as_of` (else `now`); a pinned fact and a fact of a kind with
     /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
-    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact.
+    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
+    /// processed, a record of a curated document is one marked `passage`.
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
@@ -542,12 +544,13 @@ impl<R: Retriever> Garden<R> {
         let found = self.hits(&req.q, k, req.as_of, req.private, now)?;
         let mut facts = Vec::with_capacity(found.hits.len());
         let conflicts = judge::any_open_conflict(&self.store)?;
+        let at = at(req.as_of, now);
         for (hit, score) in found.hits {
             let fact = match hit {
                 Hit::Fact(fact) => fact,
                 Hit::Seed(r) => {
                     let entity = search::record_entity(&self.store, &r)?.map(|e| e.id);
-                    facts.push(record_fact(r, entity, score));
+                    facts.push(record_fact(r, entity, score, at));
                     continue;
                 }
             };
@@ -1453,18 +1456,25 @@ pub(crate) fn wire_fact(
         pinned,
         proof_count: Some(proofs),
         unprocessed: None,
+        passage: None,
         disputed: conflict.as_ref().map(|_| true),
         conflicts_with: conflict.as_ref().map(|c| c.other.0.clone()),
         conflict_note: conflict.and_then(|c| c.note),
     })
 }
 
-/// The C7 fact of an unprocessed record about `entity` ([`search::record_entity`]): its
+/// The C7 fact of a record about `entity` ([`search::record_entity`]) found at `known_at`: its
 /// candidate's fields as written, the entity's id else the name as written, the record's valid
-/// interval and expiry, and the dispute.
-fn record_fact(r: SeedRecord, entity: Option<EntityId>, score: f32) -> c7::Fact {
+/// interval and expiry; `unprocessed` with the dispute, or a `passage` once processed.
+fn record_fact(
+    r: SeedRecord,
+    entity: Option<EntityId>,
+    score: f32,
+    known_at: UnixTime,
+) -> c7::Fact {
+    let passage = r.processed_by(known_at);
     let c = r.candidate;
-    let disputed = r.conflicts_with.is_some();
+    let conflicts_with = r.conflicts_with.filter(|_| !passage);
     c7::Fact {
         fact: c.fact,
         entity: entity.map(|e| e.0).or(c.entity).unwrap_or_default(),
@@ -1481,9 +1491,10 @@ fn record_fact(r: SeedRecord, entity: Option<EntityId>, score: f32) -> c7::Fact 
         pinned: None,
         proof_count: None,
         recheck_before_acting: None,
-        unprocessed: Some(true),
-        disputed: disputed.then_some(true),
-        conflicts_with: r.conflicts_with.map(|f| f.0),
+        unprocessed: (!passage).then_some(true),
+        passage: passage.then_some(true),
+        disputed: conflicts_with.as_ref().map(|_| true),
+        conflicts_with: conflicts_with.map(|f| f.0),
         conflict_note: None,
     }
 }

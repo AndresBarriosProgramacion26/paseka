@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.18.0
+- `Fact` gains the optional boolean `passage` (additive, ADR-0055 amendment of 2026-12-13): a
+  passage of a curated document the night already processed, whose `fact_id` is the record's
+  ref `seed:<seq>` and whose `source_ref` is the document's. `search` returns passages beside
+  facts; `pointers` never does. The descriptions of `reconcile_done` and of the contract say that
+  a later dated `raw` or `owner` fact also supersedes an open-ended earlier fact on a judge's
+  `supersedes` (ADR-0096 section 2). No existing field changes meaning.
+
 ## C9 0.33.0
 - `[garden]` gains the optional table `[garden.owner]` (additive, ADR-0046 section 2): `name`, a
   non-empty string, and `aliases`, an array of strings. Set, the garden keeps one entity of id

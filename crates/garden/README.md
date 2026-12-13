@@ -37,9 +37,10 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   wait in the digest until the owner settles them with `resolve`. A new fact without an
   attribute gets as hints the five earlier facts of its entity nearest to it, which the night's
   judge weighs it against (ADR-0096): duplicates are merged into the earlier fact and supersedes
-  applied by source rank silently, contradictions wait in the digest; `reconcile_review` lists
-  these changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities
-  that may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
+  applied silently, by source rank or, for a later dated `raw` or `owner` fact, over an
+  open-ended earlier one; contradictions wait in the digest; `reconcile_review` lists these
+  changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities that
+  may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
   ADR-0178); no night stage calls them yet. `merge_review` lists the merges on demand and
   `merge_undo` reverses one.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
@@ -85,6 +86,14 @@ forgotten and, when private, only with `private`. In `search` it is a fact `seed
 In `pointers` its hint is `there is an unprocessed record about <entity> (<kind>)`, or `(<kind>,
 disputed)`, one pointer per entity and none for a record without an entity. A `search` that finds
 only records is no miss.
+
+Once processed, a record from a curated document (a `source_ref` that names no conversation,
+archive item, session, import or internet page) stays in the lexical index as a passage, so an
+identifier the night's facts dropped (a URL, a path, a phone) is still found (ADR-0055,
+amendment of 2026-12-13). A passage answers a request at any valid time known at or after its
+processing, while it is not forgotten and, when private, only with `private`. In `search` it is
+a fact `seed:<seq>` with `passage: true` and the document's `source_ref`, ranked in the same
+list as facts; `pointers` never returns it.
 
 ## Running the daemon
 
@@ -219,7 +228,7 @@ ADR-0047 section 2.
 | `forget_take` | the night stage's batch of the forget queue: up to `limit` rows not taken with an `id` after `after`, by `id`; leases nothing |
 | `forget_done` | clears each row of `ids`: closes its fact if still current, with no new version, and marks the row taken; an unknown id is `404 not_found` before any row |
 | `reconcile_take` | the night judge's batch: up to `limit` facts with their hints after `after` by queue place; leases nothing |
-| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
+| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank or, for a later dated `raw` or `owner` fact, over an open-ended earlier one, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
 | `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |

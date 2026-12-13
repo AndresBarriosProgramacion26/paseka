@@ -222,8 +222,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 
 - The digest gets contradictions only from a model's judgement, with its reason, and pushes
   nothing. Paraphrased duplicates, the common case after a history import (ADR-0081), are merged
-  silently and raise `proof_count`; supersedes follow the attribute rank rule. Both are audited
-  and reversible.
+  silently and raise `proof_count`; supersedes follow the source rank, and a later dated `raw`
+  or `owner` fact also supersedes an open-ended earlier one. Both are audited and reversible.
 - The garden stays free of model clients; the engine's night gains one stage, one prompt and one
   budget line. Cost about 180 to 270 input tokens per new fact at k = 5 (E15 estimate).
 - Recall is bounded by the hints: with k = 5 about 11 % (e5-small) and 3 % (bge-m3) of related
