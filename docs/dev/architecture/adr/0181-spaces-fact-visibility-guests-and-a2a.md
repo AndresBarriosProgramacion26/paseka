@@ -260,8 +260,9 @@ until then this section is the agreed shape.
 
 #### Step 1 as built
 
-The garden's store (`crates/garden`, schema version 19) keeps three tables beside `facts` and
-one check over them; C7 reads apply the check, and a test proves it.
+The garden's store (`crates/garden`) keeps four tables beside `facts`, three from schema
+version 19 and the links from version 21, and two checks over them; C7 reads apply the
+visibility check, the writes that would join facts apply the merge rule, and a test proves both.
 
 - Sources (`fact_sources`): one row per source of a fact version, with its `source_ref`, its
   `observed_at` and an optional space: the channel, the chat id and the time the message was
@@ -303,8 +304,27 @@ one check over them; C7 reads apply the check, and a test proves it.
   return to each person, an unknown one among them, only facts `Store::visible` lets them see
   and no record, and to the owner every fact and record; every other method refuses a
   `view` and writes nothing.
-
-Only the merge rule of section 6 and the merge part of the leak test are not built.
+- The merge rule of section 6 (`Store::same_visibility`): two fact versions have the same
+  visibility when their sensitivity is one and the same people, of those with a membership or a
+  grant, see both by the check above; the owner does not count. Every write that would join two
+  facts asks it, and where it fails it writes a link instead (`fact_links`, an unordered pair
+  with the relation that would have joined them and its time, `Store::links`), each fact keeping
+  its own sources: the judge's `duplicate` merges nothing and its `supersedes` retracts nothing,
+  both `not_applied` with the note `different visibility: linked` and a `change_id` that
+  `reconcile_undo` reverses by removing the link; a proposal that duplicates a current fact
+  without an attribute is written as its own fact, linked, and is no proof of it; an entity
+  merge moves a clashing pair of facts of one attribute with both current and links them, where
+  a pair of the same visibility still refuses the merge until one is superseded (ADR-0178). With
+  the same visibility the judge's merged duplicate adds the new fact's sources to the kept one,
+  so its visibility is the intersection. A link changes no visibility and no C7 read returns it.
+  The upgrade to version 21 creates the links empty.
+- The merge part of the leak test (`crates/garden/tests/visibility.rs`): on a synthetic garden
+  with a group, a private chat and owner-only facts, the judge's duplicate and supersede across
+  visibility link the two and leave each as seen before, the undo removes the link, a duplicate
+  within one group keeps one fact with both sources, a duplicate proposal from an owner-only
+  source writes a linked fact and no proof, and an entity merge keeps a clashing pair linked and
+  moves every fact with its sources and visibility; after all of them `search` and `pointers`
+  still return to each person only facts `Store::visible` lets them see.
 
 ## Consequences
 

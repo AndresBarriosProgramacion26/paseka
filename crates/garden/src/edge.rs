@@ -16,7 +16,7 @@ use crate::model::{
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
-use crate::store::{PASSAGE_TRIES, Store, StoreError, norm, sqlite_class};
+use crate::store::{LinkReason, PASSAGE_TRIES, Store, StoreError, link, norm, sqlite_class};
 use crate::translit;
 use crate::wire::c7;
 
@@ -323,6 +323,26 @@ struct Seed {
     written_at: UnixTime,
 }
 
+/// Why the trial write of [`Edge::linked`] is rolled back.
+enum Trial {
+    /// The duplicate is a proof of the fact it repeats.
+    Proof,
+    /// The store or the edge failed.
+    Failed(EdgeError),
+}
+
+impl From<EdgeError> for Trial {
+    fn from(e: EdgeError) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<StoreError> for Trial {
+    fn from(e: StoreError) -> Self {
+        Self::Failed(e.into())
+    }
+}
+
 /// The entity a candidate's name resolves to.
 pub(crate) enum Named {
     Known(Entity),
@@ -552,6 +572,11 @@ impl<'a> Edge<'a> {
             .is_some_and(|c| c < self.config.min_confidence);
         match verdict {
             Verdict::Duplicate(fact) => {
+                if candidate.attribute.is_none()
+                    && let Some(outcome) = self.linked(entity, candidate, span, &fact, now)?
+                {
+                    return Ok(outcome);
+                }
                 // The source is kept so that confirmations of a fact can be counted later.
                 let id = self.record("duplicate", None, None, None, now)?;
                 self.close(row_id(&id), "duplicate", None, Some(&fact), now)?;
@@ -589,6 +614,43 @@ impl<'a> Edge<'a> {
                 }
                 Ok(outcome)
             }
+        }
+    }
+
+    /// Writes `c`, a duplicate of the current fact `of` without an attribute, as a fact of its
+    /// own with its own sources, linked to `of`, when the two differ in visibility
+    /// ([`Store::same_visibility`], ADR-0181 section 6); otherwise, or when the store refuses
+    /// the write, writes nothing and answers `None`, and `c` is a proof of `of`.
+    fn linked(
+        &mut self,
+        entity: Option<Entity>,
+        c: &c7::ProposeRequest,
+        span: Span,
+        of: &FactId,
+        now: UnixTime,
+    ) -> Result<Option<Outcome>, EdgeError> {
+        let (config, seed) = (self.config, self.seed);
+        let tried = self.store.atomically(|store| {
+            let mut edge = Edge {
+                store,
+                config,
+                seed,
+            };
+            let id = edge.record("pending", None, None, None, now)?;
+            let outcome = edge.decide(row_id(&id), &id, entity, c, span, &[], now)?;
+            let Outcome::Accepted { fact, .. } = &outcome else {
+                return Err(Trial::Proof);
+            };
+            if edge.store.same_visibility(fact, of)? {
+                return Err(Trial::Proof);
+            }
+            link(edge.store.conn(), fact, of, LinkReason::Duplicate, now)?;
+            Ok(outcome)
+        });
+        match tried {
+            Ok(outcome) => Ok(Some(outcome)),
+            Err(Trial::Proof) => Ok(None),
+            Err(Trial::Failed(e)) => Err(e),
         }
     }
 

@@ -31,11 +31,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `store` owns the SQLite schema (ADR-0044): `SCHEMA`, the one v0.1.0-alpha.9 writes at version
   17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
-  `SCHEMA_19` (sources, membership intervals and grants, ADR-0181) and `SCHEMA_20` (the decision
-  journal, ADR-0178 section 10), created whole in an empty database in one transaction;
-  `SCHEMA_VERSION` is 20. A store of version 17, 18 or 19 is upgraded at open, in one immediate
-  transaction, by the same `SCHEMA_18`, `SCHEMA_19` and `SCHEMA_20`, so it ends with the schema a
-  fresh store gets; an older or newer store is refused. Stores of alpha.9 must keep opening: a
+  `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), `SCHEMA_20` (the decision
+  journal, ADR-0178 section 10) and `SCHEMA_21` (the links of facts of different visibility,
+  ADR-0181 section 6), created whole in an empty database in one transaction; `SCHEMA_VERSION`
+  is 21. A store of version 17, 18, 19 or 20 is upgraded at open, in one immediate transaction,
+  by the same `SCHEMA_18` to `SCHEMA_21`, so it ends with the schema a fresh store gets; an
+  older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
 - `decision_journal` (`decisions`, ADR-0178 section 10) is append-only: one row per owner
@@ -64,6 +65,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   fact outside the view is never a candidate and the top `k` are taken among visible facts; no
   seedbed record or passage reaches a person. Without a view they read for the owner. Every
   other C7 method is the owner's: its closed input refuses a `view`.
+- Facts of different visibility are never joined into one (ADR-0181 section 6):
+  `Store::same_visibility` is the one check (one sensitivity, and the same people among those
+  with a membership or a grant see both, by `SEEN_BY`). Where it fails, a `fact_links` row (an
+  unordered pair, `Store::links`) is written instead: the judge's `duplicate` and `supersedes`
+  retract nothing and are `not_applied` with the note `judge::LINKED` and a `change_id`, which
+  `reconcile_undo` reverses by removing the link; a proposal that duplicates a current fact
+  without an attribute is written as its own fact, not queued for the judge, instead of a proof
+  (the edge writes it on trial and rolls it back when the visibility is the same);
+  `Store::merge_entities` moves a clashing pair and links it instead of refusing. A judge's
+  merged duplicate adds the new fact's sources to the kept one. A link changes no visibility
+  and no C7 read returns it.
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,

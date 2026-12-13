@@ -101,7 +101,10 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   - Precedence inside one item: every contradiction is recorded; only without one are the
     supersedes applied; only without either is the first duplicate (by hint rank) applied. A
     verdict that does not apply is recorded `not_applied`, one whose hint or new fact is no
-    longer current `stale`. A new fact is never both merged and disputed.
+    longer current `stale`. A new fact is never both merged and disputed. A `duplicate` or
+    `supersedes` on a pair of different visibility (ADR-0181 section 6) neither merges nor
+    retracts: it links the two, is `not_applied` with a `change_id`, and its undo removes the
+    link.
 - `stats` (optional): the judge calls, failed calls (malformed twice, refused, too long),
   timeouts and tokens since the night's previous `reconcile_done`; `items` may be empty to send
   only them.
