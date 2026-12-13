@@ -10,7 +10,7 @@ use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind
 use paseka_garden::search::Basis;
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::{address, cand, entity, observed, seed_record};
+use support::{address, cand, entity, observed, people_store, seed_record};
 
 fn accepted(o: &Outcome) -> FactId {
     match o {
@@ -778,17 +778,6 @@ fn names_resolve_within_the_candidates_kind_and_two_matches_are_ambiguous() {
     );
 }
 
-/// A store holding the people `(id, name)`.
-fn people(names: &[(&str, &str)]) -> Store {
-    let mut store = Store::open_in_memory().unwrap();
-    for (id, name) in names {
-        store
-            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
-            .unwrap();
-    }
-    store
-}
-
 fn entity_of(store: &Store, fact: &FactId) -> String {
     store.fact(fact).unwrap().unwrap().entity.0
 }
@@ -803,7 +792,7 @@ fn candidate_ids(item: &c7::DigestItem) -> Vec<String> {
 
 #[test]
 fn a_latin_spelling_resolves_to_the_cyrillic_entity() {
-    let mut store = people(&[("p-mira", "Мира Вельде")]);
+    let mut store = people_store(&[("p-mira", "Мира Вельде")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let fact = accepted(
         &edge
@@ -823,7 +812,7 @@ fn a_latin_spelling_resolves_to_the_cyrillic_entity() {
 
 #[test]
 fn one_typo_resolves_a_name_of_five_characters_or_more_but_not_a_shorter_one() {
-    let mut store = people(&[("p-mira", "Мира Вельде"), ("p-lena", "Lena")]);
+    let mut store = people_store(&[("p-mira", "Мира Вельде"), ("p-lena", "Lena")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let typo = accepted(
         &edge
@@ -842,7 +831,7 @@ fn one_typo_resolves_a_name_of_five_characters_or_more_but_not_a_shorter_one() {
 
 #[test]
 fn the_first_level_that_finds_a_name_decides() {
-    let mut store = people(&[("p-latin", "Mira Velde"), ("p-cyr", "Мира Вельде")]);
+    let mut store = people_store(&[("p-latin", "Mira Velde"), ("p-cyr", "Мира Вельде")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let exact = accepted(
         &edge
@@ -854,7 +843,7 @@ fn the_first_level_that_finds_a_name_decides() {
 
 #[test]
 fn two_near_names_queue_the_candidate_as_ambiguous_and_write_nothing() {
-    let mut store = people(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
+    let mut store = people_store(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let o = edge
         .propose(&cand("Mira Vilde", "Mira rows on Sundays."), 100)
@@ -889,7 +878,7 @@ fn two_near_names_queue_the_candidate_as_ambiguous_and_write_nothing() {
 
 #[test]
 fn resolve_accepts_an_ambiguous_item_for_the_chosen_candidate_only() {
-    let mut store = people(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
+    let mut store = people_store(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let (pid, ..) = queued(
         &edge
@@ -919,7 +908,7 @@ fn resolve_accepts_an_ambiguous_item_for_the_chosen_candidate_only() {
 
 #[test]
 fn reject_closes_an_ambiguous_item_without_a_write() {
-    let mut store = people(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
+    let mut store = people_store(&[("p-velde", "Mira Velde"), ("p-valde", "Мира Вальде")]);
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let (pid, ..) = queued(
         &edge

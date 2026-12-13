@@ -45,12 +45,16 @@ const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`, then
-/// `SCHEMA_19`. A store of [`ALPHA9_VERSION`] or `18` is upgraded to it at open; an older one is
-/// refused.
+/// `SCHEMA_19`. A store of [`ALPHA9_VERSION`] or `MERGE_JOURNAL_VERSION` is upgraded to it at
+/// open; an older one is refused.
 pub const SCHEMA_VERSION: i64 = 19;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
+
+/// `PRAGMA user_version` of the stores whose schema is `SCHEMA` and `SCHEMA_18`, which added the
+/// merge journal.
+const MERGE_JOURNAL_VERSION: i64 = 18;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -1885,13 +1889,10 @@ impl Store {
                 known_fact(&tx, f)?;
                 (Some(f.0.as_str()), None)
             }
-            GrantTarget::Entity(e) => match standing(&tx, e)? {
-                Standing::Unknown => return Err(StoreError::NotFound(format!("entity {}", e.0))),
-                Standing::Merged(into) => {
-                    return invalid(format!("entity {} was merged into {into}", e.0));
-                }
-                Standing::Live => (None, Some(e.0.as_str())),
-            },
+            GrantTarget::Entity(e) => {
+                live_entity(&tx, e)?;
+                (None, Some(e.0.as_str()))
+            }
         };
         tx.execute(
             "INSERT INTO grants (person, fact, entity, granted_at) VALUES (?1, ?2, ?3, ?4)",
@@ -3256,7 +3257,8 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
 }
 
 /// Creates [`SCHEMA`], [`SCHEMA_18`] and [`SCHEMA_19`] in an empty database (`user_version` 0)
-/// and adds [`SCHEMA_18`] and [`SCHEMA_19`] to a store of [`ALPHA9_VERSION`] or `18`, each in one
+/// and adds [`SCHEMA_18`] and [`SCHEMA_19`] to a store of [`ALPHA9_VERSION`] or
+/// [`MERGE_JOURNAL_VERSION`], each in one
 /// immediate transaction, so a failed change leaves the store as it was; opens a store of
 /// [`SCHEMA_VERSION`] as it is and refuses any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
@@ -3274,7 +3276,7 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 && have != ALPHA9_VERSION && have != 18 {
+    if have != 0 && have != ALPHA9_VERSION && have != MERGE_JOURNAL_VERSION {
         return invalid(format!(
             "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
              writes, and no build upgrades a store that old: remove the store or reinstall"
@@ -3311,12 +3313,8 @@ fn known_fact(c: &Connection, id: &FactId) -> Result<(), StoreError> {
 /// Fails unless `id` is a live entity of kind person: [`StoreError::NotFound`] for an unknown
 /// one, [`StoreError::Invalid`] for another kind or a merged one.
 fn live_person(c: &Connection, id: &EntityId) -> Result<(), StoreError> {
-    let e = load_entity(c, id)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", id.0)))?;
-    if e.kind != EntityKind::Person {
+    if live_entity(c, id)?.kind != EntityKind::Person {
         return invalid(format!("entity {} is not a person", id.0));
-    }
-    if let Standing::Merged(into) = standing(c, id)? {
-        return invalid(format!("entity {} was merged into {into}", id.0));
     }
     Ok(())
 }
