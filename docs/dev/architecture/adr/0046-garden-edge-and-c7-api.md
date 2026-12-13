@@ -53,7 +53,14 @@ bare `propose`.
      written, and `secret_ref` itself must be a `vault:` reference, since anything else may
      be the value. Rejected candidates are not stored or logged; their queue row keeps only
      the reason.
-   - entity: `entity` names an entity by id (a merged one stands for its survivor), else by
+   - entity: with `[garden.owner]` set (C9 0.33.0), the garden keeps one live entity of id
+     `owner`, kind `person`, with the configured name and aliases, written when
+     `paseka-garden serve` opens its store by the store's entity write that resolves no names;
+     an existing `owner` takes the configured name and keeps every alias it had besides the
+     configured ones. A candidate whose `entity` matches the owner's name or an alias on any of
+     the three levels below resolves to `owner` first, whatever its kind, a kind a name does
+     not identify included. Without the table the garden knows no owner. Otherwise
+     `entity` names an entity by id (a merged one stands for its survivor), else by
      name. A kind a name does not identify (event, visit, preference) always gets a new
      entity; a person, place or item, or a candidate without a kind, is looked up among the
      entities of its kind (of those three kinds without one), on the first of three levels

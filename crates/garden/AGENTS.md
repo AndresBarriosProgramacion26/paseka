@@ -69,6 +69,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `ttl_kind`. A record never gets a vector. While a record waits, its index row follows its
   resolved entity's name, aliases and merge, as the facts' rows do; a processed record keeps
   its names.
+- With `[garden.owner]` set, `serve::open` keeps the owner's entity (`Store::keep_owner`): id
+  `store::OWNER`, kind person, the configured name and every alias it was ever given, written
+  by `Store::upsert_entity_unresolved`. `Edge::name` checks it first: a candidate naming the
+  owner by name or alias (equal after `norm`, by `translit::key`, or one edit apart) lands on
+  it whatever its kind; other names resolve per kind (ADR-0046 section 2). Without the table
+  `Store::owner` is `None`.
 - `propose` is the seedbed write, `Edge::seed`, one unit of work (ADR-0055 sections 2 and 4):
   the edge's refusal screen runs, and a candidate it refuses or one already past its expiry is
   `rejected` with only its proposal row. A candidate equal to the one of a stored record not

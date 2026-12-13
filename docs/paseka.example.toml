@@ -202,6 +202,13 @@ domains_file = "/srv/example/garden/domains.json"
 reranker = "none"
 second_level = "none"
 
+# The owner (ADR-0046 section 2): the garden keeps one entity of id `owner` with this name and
+# aliases, and a fact naming the owner by any of them lands on it. An alias removed here stays on
+# the entity. Without the table the garden knows no owner.
+[garden.owner]
+name = "Ada Example"
+aliases = ["Ada", "A. Example"]
+
 [garden.edge]
 min_confidence = "0.6"
 

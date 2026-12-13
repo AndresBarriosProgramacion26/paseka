@@ -1,7 +1,8 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
 //! lexical garden, the synthetic garden of the visibility rule with its space, source, viewer
 //! and membership builders, the entity, fact and candidate builders and the seedbed record
-//! writer, and the synthetic garden of the decision journal with its decisions.
+//! writer, the synthetic garden of the decision journal with its decisions, and the garden
+//! that keeps an owner with its bulk import through the night's path.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use paseka_garden::api::{ApiConfig, Garden, Hybrid};
+use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Posted, Provenance, Sensitivity, Source,
@@ -77,12 +78,75 @@ impl Drop for Scratch {
 pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden {
     let mut store = people_store(people);
     store.insert_facts(facts).unwrap();
+    lexical(store)
+}
+
+/// The C7 garden over `store`, without an embedder or reranker.
+fn lexical(store: Store) -> Garden {
     Garden::new(
         store,
         Hybrid::new(None, Box::new(NoReranker)),
         ApiConfig::default(),
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
+}
+
+/// The owner's name in [`owner_garden`].
+pub(crate) const OWNER_NAME: &str = "Ada Example";
+
+/// The owner's aliases in [`owner_garden`].
+pub(crate) const OWNER_ALIASES: [&str; 2] = ["Ada", "A. Example"];
+
+/// An empty lexical garden whose store keeps the owner [`OWNER_NAME`] with [`OWNER_ALIASES`].
+pub(crate) fn owner_garden() -> Garden {
+    let mut store = Store::open_in_memory().unwrap();
+    store
+        .keep_owner(OWNER_NAME, &OWNER_ALIASES.map(String::from))
+        .unwrap();
+    lexical(store)
+}
+
+/// An owner's candidate from `msg:<n>` about `entity` of `kind`.
+pub(crate) fn cand_of(
+    entity: &str,
+    kind: c7::EntityKind,
+    fact: &str,
+    n: usize,
+) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        kind: Some(kind),
+        source_ref: format!("msg:{n}"),
+        ..cand(entity, fact)
+    }
+}
+
+/// Writes `records` through C7 `propose` at `now`, then processes them through `seedbed_done`
+/// at `now + 1`, the night's import path; the outcome of each record, in order.
+pub(crate) fn bulk_import(
+    g: &mut Garden,
+    records: &[c7::ProposeRequest],
+    now: i64,
+) -> Vec<c7::ProposeResponse> {
+    let refs: Vec<String> = records
+        .iter()
+        .map(|c| g.garden_propose(c, now).unwrap().proposal_id)
+        .collect();
+    let mut outcomes = Vec::with_capacity(records.len());
+    for chunk in refs.chunks(MAX_SEEDBED_BATCH) {
+        let done = c7::SeedbedDoneRequest {
+            items: chunk
+                .iter()
+                .map(|r| c7::SeedbedDoneItem {
+                    r#ref: r.clone(),
+                    candidates: None,
+                })
+                .collect(),
+        };
+        let answer = g.garden_seedbed_done(&done, now + 1).unwrap();
+        assert!(answer.failed.is_none(), "{:?}", answer.failed);
+        outcomes.extend(answer.items.into_iter().flat_map(|item| item.outcomes));
+    }
+    outcomes
 }
 
 /// An in-memory store holding the people `(id, name)`.

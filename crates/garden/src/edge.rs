@@ -16,7 +16,7 @@ use crate::model::{
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
-use crate::store::{PASSAGE_TRIES, Store, StoreError, sqlite_class};
+use crate::store::{PASSAGE_TRIES, Store, StoreError, norm, sqlite_class};
 use crate::translit;
 use crate::wire::c7;
 
@@ -1035,16 +1035,22 @@ impl<'a> Edge<'a> {
         Ok(None)
     }
 
-    /// The entity `c` names: by id (a merged one stands for its survivor), else, unless the
-    /// candidate's kind is one a name does not identify ([`EntityKind::is_identity`]), the
-    /// entities of its kind (of every identity kind without one) found on the first of these
-    /// levels that finds any: an equal name or alias, an equal transliteration
-    /// ([`translit::key`]), a transliteration one edit apart ([`MIN_FUZZY_CHARS`]).
-    /// A candidate without an entity names none and is [`Named::New`].
+    /// The entity `c` names: the store's owner ([`Store::owner`]) when one of its names is
+    /// alike ([`names_alike`]) whatever the kind, else by id (a merged one stands for its
+    /// survivor), else, unless the candidate's kind is one a name does not identify
+    /// ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
+    /// one) found on the first of these levels that finds any: an equal name or alias, an equal
+    /// transliteration ([`translit::key`]), a transliteration one edit apart
+    /// ([`MIN_FUZZY_CHARS`]). A candidate without an entity names none and is [`Named::New`].
     pub(crate) fn name(&self, c: &c7::ProposeRequest) -> Result<Named, EdgeError> {
         let Some(name) = c.entity.as_deref() else {
             return Ok(Named::New);
         };
+        if let Some(owner) = self.store.owner()?
+            && names_alike(&owner, name)
+        {
+            return Ok(Named::Known(owner));
+        }
         if let Some(e) = self.store.survivor(&EntityId(name.to_owned()))? {
             return Ok(Named::Known(e));
         }
@@ -1610,6 +1616,22 @@ fn refusal(c: &c7::ProposeRequest) -> Option<Rejection> {
 /// are at most one edit apart.
 pub(crate) fn one_edit_alike(a: &[char], b: &[char]) -> bool {
     a.len() >= MIN_FUZZY_CHARS && b.len() >= MIN_FUZZY_CHARS && within_one_edit(a, b)
+}
+
+/// Whether `name` is the name or an alias of `e` on one of the levels of [`Edge::name`]: equal
+/// after `norm`, an equal [`translit::key`], or keys one edit apart ([`one_edit_alike`]).
+fn names_alike(e: &Entity, name: &str) -> bool {
+    let names = || std::iter::once(&e.name).chain(&e.aliases);
+    let want = norm(name);
+    if names().any(|n| norm(n) == want) {
+        return true;
+    }
+    let key: Vec<char> = translit::key(name).chars().collect();
+    !key.is_empty()
+        && names().any(|n| {
+            let other: Vec<char> = translit::key(n).chars().collect();
+            other == key || one_edit_alike(&key, &other)
+        })
 }
 
 /// Whether `a` and `b` are at most one insertion, deletion or substitution apart.

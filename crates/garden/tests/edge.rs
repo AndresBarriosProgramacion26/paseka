@@ -5,12 +5,17 @@
 
 mod support;
 
+use paseka_garden::api::Garden;
 use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
+use paseka_garden::judge;
 use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind};
 use paseka_garden::search::Basis;
-use paseka_garden::store::{MergeOrigin, Store};
+use paseka_garden::store::{MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
-use support::{address, cand, entity, fact, observed, people_store, seed_record};
+use support::{
+    OWNER_ALIASES, OWNER_NAME, address, bulk_import, cand, cand_of, entity, fact, lexical_garden,
+    observed, owner_garden, people_store, seed_record,
+};
 
 fn accepted(o: &Outcome) -> FactId {
     match o {
@@ -1597,4 +1602,159 @@ fn a_failed_model_check_puts_the_facts_hinted_since_back_to_waiting() {
     assert_eq!(hints_of(&store, &late), []);
     let edge = Edge::new(&mut store, EdgeConfig::default());
     assert_eq!(edge.digest(10).unwrap(), []);
+}
+
+/// When the bulk imports below are written; the night processes them a second later.
+const IMPORTED: i64 = 1_800_000_000;
+
+/// Records naming the owner in [`import`].
+const OWNER_RECORDS: usize = 280;
+
+/// The owner's name and aliases in several letter cases.
+const OWNER_SPELLINGS: [&str; 9] = [
+    "Ada Example",
+    "ADA EXAMPLE",
+    "ada example",
+    "Ada",
+    "ADA",
+    "ada",
+    "A. Example",
+    "a. example",
+    "A. EXAMPLE",
+];
+
+/// 300 records: [`OWNER_RECORDS`] naming the owner by every spelling as a person, an item, a
+/// place and a preference, then Bob Sample ten times as a person and ten times as an item.
+fn import() -> Vec<c7::ProposeRequest> {
+    use c7::EntityKind::{Item, Person, Place, Preference};
+    let kinds = [Person, Item, Place, Preference];
+    let mut records: Vec<c7::ProposeRequest> = (0..OWNER_RECORDS)
+        .map(|n| {
+            let name = OWNER_SPELLINGS[n % OWNER_SPELLINGS.len()];
+            let fact = format!("{name} noted detail number {n}.");
+            cand_of(name, kinds[n % kinds.len()], &fact, n)
+        })
+        .collect();
+    records.extend((OWNER_RECORDS..300).map(|n| {
+        let kind = if n % 2 == 0 { Person } else { Item };
+        let fact = format!("Bob Sample noted detail number {n}.");
+        cand_of("Bob Sample", kind, &fact, n)
+    }));
+    records
+}
+
+/// The kind and the number of current facts of each entity named `name`, by id.
+fn named(g: &Garden, name: &str) -> Vec<(EntityId, EntityKind, usize)> {
+    let at = IMPORTED + 1;
+    g.store()
+        .find_entities(name)
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            let facts = g.store().facts_of(&e.id, at, at).unwrap().len();
+            (e.id, e.kind, facts)
+        })
+        .collect()
+}
+
+#[test]
+fn a_bulk_import_puts_the_owner_named_any_way_as_any_kind_on_the_one_owner_entity() {
+    let mut g = owner_garden();
+    let outcomes = bulk_import(&mut g, &import(), IMPORTED);
+    let owner = EntityId(OWNER.into());
+    for o in &outcomes[..OWNER_RECORDS] {
+        assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
+        let id = FactId(o.fact_id.clone().unwrap());
+        assert_eq!(entity_of(g.store(), &id), OWNER, "{o:?}");
+    }
+    for name in std::iter::once(OWNER_NAME).chain(OWNER_ALIASES) {
+        assert_eq!(
+            named(&g, name),
+            [(owner.clone(), EntityKind::Person, OWNER_RECORDS)],
+            "{name}"
+        );
+    }
+    assert_eq!(
+        named(&g, "Bob Sample"),
+        [
+            (EntityId("bob-sample".into()), EntityKind::Person, 10),
+            (EntityId("bob-sample-2".into()), EntityKind::Item, 10),
+        ],
+        "other names resolve per kind"
+    );
+}
+
+#[test]
+fn a_transliteration_or_one_edit_of_an_owner_name_lands_on_the_owner() {
+    let mut g = owner_garden();
+    let records = [
+        cand_of(
+            "\u{c0}da Example",
+            c7::EntityKind::Place,
+            "It rained on Ada.",
+            1,
+        ),
+        cand_of("Ada Exmple", c7::EntityKind::Item, "Ada bought a kite.", 2),
+    ];
+    for o in bulk_import(&mut g, &records, IMPORTED) {
+        assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
+        let id = FactId(o.fact_id.clone().unwrap());
+        assert_eq!(entity_of(g.store(), &id), OWNER, "{o:?}");
+    }
+}
+
+#[test]
+fn every_accepted_fact_of_a_bulk_import_waits_for_the_judge_with_hints_of_the_owner() {
+    let mut g = owner_garden();
+    let outcomes = bulk_import(&mut g, &import(), IMPORTED);
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| o.status == c7::ProposalStatus::Accepted)
+    );
+    let waiting = judge::stats(g.store()).unwrap().waiting;
+    assert_eq!(waiting, u64::try_from(outcomes.len()).unwrap());
+    let mut after = None;
+    let mut owner_items = 0;
+    loop {
+        let take = c7::ReconcileTakeRequest {
+            limit: None,
+            after,
+            hint: None,
+        };
+        let items = g.garden_reconcile_take(&take, IMPORTED + 2).unwrap().items;
+        let Some(last) = items.last() else { break };
+        after = Some(last.seq);
+        for item in items.iter().filter(|i| i.entity == OWNER) {
+            assert!(!item.hints.is_empty(), "{}", item.fact.fact);
+            assert!(item.hints.iter().all(|h| h.entity == OWNER), "{item:?}");
+            owner_items += 1;
+        }
+    }
+    assert_eq!(
+        owner_items,
+        OWNER_RECORDS - 1,
+        "every owner fact but the first, alone when it was hinted"
+    );
+}
+
+#[test]
+fn without_an_owner_a_name_resolves_per_kind_and_every_fact_waits() {
+    let mut g = lexical_garden(&[], &[]);
+    let records = [
+        cand_of("Ada Example", c7::EntityKind::Person, "Ada plays chess.", 1),
+        cand_of("ADA EXAMPLE", c7::EntityKind::Item, "Ada is a boat.", 2),
+        cand_of("Ada", c7::EntityKind::Person, "Ada sings.", 3),
+    ];
+    let outcomes = bulk_import(&mut g, &records, IMPORTED);
+    let entities: Vec<String> = outcomes
+        .iter()
+        .map(|o| {
+            assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
+            entity_of(g.store(), &FactId(o.fact_id.clone().unwrap()))
+        })
+        .collect();
+    assert_eq!(entities, ["ada-example", "ada-example-2", "ada"]);
+    assert_eq!(g.store().owner().unwrap(), None);
+    assert_eq!(judge::stats(g.store()).unwrap().waiting, 3);
 }

@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.33.0
+- `[garden]` gains the optional table `[garden.owner]` (additive, ADR-0046 section 2): `name`, a
+  non-empty string, and `aliases`, an array of strings. Set, the garden keeps one entity of id
+  `owner` with that name and aliases, and a candidate naming the owner lands on it whatever its
+  kind. The key catalogue gains a sixth kind, `array` of `string` items written on one line, and
+  a `string` key may carry `minLength`. No existing key changes meaning.
+
 ## C7 0.17.0
 - `Fact` gains the optional `quote` (additive, ADR-0096 section 1): the words of the source the
   fact was taken from, when the garden stored them. `ReconcileItem` hints, and the

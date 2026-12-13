@@ -38,7 +38,7 @@ use paseka_garden::profile::Profile;
 use paseka_garden::rerank;
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{MAX_BODY, Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{ForgetQueued, SeedMark, Store, starting_domains};
+use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
@@ -465,6 +465,7 @@ fn settings(store: &Path) -> Settings {
         reranker: rerank::Choice::None,
         embedder: None,
         core: None,
+        owner: None,
     }
 }
 
@@ -982,6 +983,60 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
     assert_eq!(law.expires_at, Some(1_700_086_400.0));
     let general = found("fountain");
     assert_eq!(general.recheck_before_acting, None);
+}
+
+#[test]
+fn the_owner_of_the_config_is_one_entity_kept_at_open_with_every_alias_it_was_given() {
+    let scratch = Scratch::new();
+    let owner = |extra: &str| {
+        let config = scratch.config_with(extra);
+        let garden = open(&Settings::read(Some(&config)).unwrap(), None).unwrap();
+        garden.store().entity(&EntityId(OWNER.into())).unwrap()
+    };
+    assert_eq!(owner(""), None, "without the table no owner entity");
+    let first = owner("[garden.owner]\nname = \"Ada Example\"\naliases = [\"Ada\"]\n").unwrap();
+    assert_eq!(
+        (first.kind, first.name.as_str(), first.aliases.as_slice()),
+        (
+            EntityKind::Person,
+            "Ada Example",
+            ["Ada".to_owned()].as_slice()
+        )
+    );
+    let renamed =
+        owner("[garden.owner]\nname = \"A. Example\"\naliases = [\"ADA\", \"Ada Example\"]\n")
+            .unwrap();
+    assert_eq!(
+        (renamed.name.as_str(), renamed.aliases.as_slice()),
+        (
+            "A. Example",
+            ["Ada".to_owned(), "Ada Example".to_owned()].as_slice()
+        ),
+        "a configured alias is added once and a stored one is never dropped"
+    );
+}
+
+#[test]
+fn a_bad_owner_table_is_refused_naming_the_key() {
+    let scratch = Scratch::new();
+    for (extra, want) in [
+        (
+            "[garden.owner]\naliases = [\"Ada\"]\n",
+            "garden.owner.name is missing",
+        ),
+        (
+            "[garden.owner]\nname = \"  \"\n",
+            "garden.owner.name is blank",
+        ),
+        (
+            "[garden.owner]\nname = \"Ada Example\"\naliases = [\"Ada\", \" \"]\n",
+            "garden.owner.aliases holds a blank alias",
+        ),
+    ] {
+        let config = scratch.config_with(extra);
+        let refusal = Settings::read(Some(&config)).unwrap_err();
+        assert!(refusal.line.contains(want), "{extra:?}: {}", refusal.line);
+    }
 }
 
 #[test]
