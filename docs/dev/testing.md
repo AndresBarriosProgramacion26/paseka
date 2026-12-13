@@ -99,10 +99,10 @@ To add or change a contract fixture:
    `cargo xtask gen-contracts` (`crates/contracts/src/generated/`,
    `crates/contracts/tests/fixtures.rs`; never edit those by hand) and `cargo xtask module-map`
    there, and pushes any change to the same branch as the commit "gen: regenerate from
-   contracts" (manual runs take the branch as input `ref`). That push starts no CI: run
-   `git fetch origin && git merge --ff-only origin/<branch>` and add one commit of your own, whose
-   push runs CI, where `cargo xtask contracts` (generated-code drift included) and
-   `cargo xtask module-map --check` prove the result.
+   contracts" (manual runs take the branch as input `ref`) with the token of the org's GitHub App
+   paseka-bot, so that push starts CI, where `cargo xtask contracts` (generated-code drift
+   included) and `cargo xtask module-map --check` prove the result. Before your next push, run
+   `git fetch origin && git merge --ff-only origin/<branch>`.
 
 ### Fixtures of the crates
 

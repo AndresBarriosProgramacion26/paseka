@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App)
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)
 
@@ -294,3 +294,25 @@ commits of `main` the nightly before it has. The snapshot is tagged `canary` (re
 a green update gives the older `canary` snapshots back to the retention. The morning report is a
 `task_result` event signed with the inbox's `producer.key`, published only after a night that
 updated, restored or failed; no new event kind is needed.
+
+## Amendment 2026-12-13: the bot pushes with the org's GitHub App
+
+The owner's decision in chat on 2026-12-13 (msg 19432). It replaces the paragraph **Tokens** of
+the amendment of 2026-12-08 for `gen.yml` and `backport.yml`; `cut.yml`, `nightly.yml` and
+`release-gate.yml` keep the workflow's own token.
+
+A push made with the workflow token to a branch with an open pull request started that pull
+request's workflows as `github-actions[bot]`, and each run waited for a maintainer's approval
+before any job ran (pull request #785, the commit "gen: regenerate from contracts"). So
+`gen.yml` pushes its commit, and `backport.yml` pushes its branch and opens its pull request,
+with an installation token of the organization's GitHub App paseka-bot, made in the job by
+`actions/create-github-app-token` (pinned by commit, as every action) from the repository
+variable `PASEKA_BOT_CLIENT_ID` and the repository secret `PASEKA_BOT_PRIVATE_KEY`. Each token is
+scoped to this repository and to the permissions its step needs (`contents: write`, and
+`pull-requests: write` for the backport's pull request); the job's own token keeps only the rest
+(checkout, comments, issues, `assurance.yml`). Pushes and pull requests made with the App's
+token start workflows as any other does, so `gen.yml` no longer asks the worker for a commit of
+its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `assurance.yml`,
+which has no `pull_request` trigger. The App has no `workflows` permission, so a backport that
+changes `.github/workflows` still fails its push and opens an issue. A fork's pull request gets
+no secrets: its backport is still run by hand.
