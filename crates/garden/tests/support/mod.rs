@@ -365,8 +365,8 @@ pub(crate) fn entity_id(id: &str) -> EntityId {
 /// When the decisions of [`decide`] start; they are a second apart.
 pub(crate) const DECIDED: i64 = 1_900_000_000;
 
-/// The active place `name` of the bed, created by name.
-pub(crate) fn bed_place(store: &mut Store, name: &str) -> EntityId {
+/// The active place `name` of the bed, written by name at `at` from `import:places.md`.
+pub(crate) fn place(store: &mut Store, name: &str, at: i64) -> EntityId {
     Bed::new(store)
         .place(
             &PlaceWrite {
@@ -376,7 +376,7 @@ pub(crate) fn bed_place(store: &mut Store, name: &str) -> EntityId {
                 osm_id: None,
                 location: None,
             },
-            DECIDED - 10,
+            at,
         )
         .unwrap()
         .id()
@@ -405,7 +405,7 @@ pub(crate) fn journal_garden(store: &mut Store) {
     );
     archived.provenance.source_ref = "archive:7".into();
     store.insert_fact(&archived).unwrap();
-    let cafe = bed_place(store, "Sample Cafe");
+    let cafe = place(store, "Sample Cafe", DECIDED - 10);
     let osm = Observation {
         key: "osm_id",
         value: "node/9000001",
@@ -414,7 +414,7 @@ pub(crate) fn journal_garden(store: &mut Store) {
         confidence: 1.0,
     };
     Bed::new(store).observe(&cafe, &osm, DECIDED - 10).unwrap();
-    bed_place(store, "Sample Bakery");
+    place(store, "Sample Bakery", DECIDED - 10);
     seed_record(
         store,
         &cand("Ada Example", "Ada Example moved to Porto"),
