@@ -133,6 +133,11 @@ impl Daemon {
         })
     }
 
+    /// Kills the daemon and returns what it wrote to stderr.
+    fn stopped(self) -> String {
+        reap(self.take().unwrap()).unwrap()
+    }
+
     /// The daemon's stderr, for a test that reads it while the daemon runs.
     fn stderr(&self) -> ChildStderr {
         RUNNING
@@ -164,11 +169,6 @@ fn reap(mut child: Child) -> std::io::Result<String> {
         .ok_or_else(|| std::io::Error::other("stderr taken by the test"))?
         .read_to_string(&mut stderr)?;
     Ok(stderr)
-}
-
-/// Kills `daemon` and returns what it wrote to stderr.
-fn stopped(daemon: Daemon) -> String {
-    reap(daemon.take().unwrap()).unwrap()
 }
 
 /// Fails the test with `what` and the stderr of every daemon it runs, each reaped first.
@@ -598,7 +598,7 @@ fn a_propose_the_store_rolls_back_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: propose failed: sqlite_constraint\n");
 }
 
@@ -1274,12 +1274,11 @@ fn the_daemon_renders_the_core_at_start_and_after_seedbed_done_and_counts_what_i
         );
         assert_eq!(fs::read_to_string(&core).unwrap(), ada, "after {entity}");
     }
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: core profile over its budget, 1 facts left out\n"
     );
-    drop(daemon);
 
     fs::remove_file(&core).unwrap();
     let _daemon = start_with(&scratch, &core_lines(&core, 1375));
@@ -1537,7 +1536,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
         .unwrap();
     assert_eq!(oldest, 0, "the oldest row was dropped");
 
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: miss outbox holds 1000 unpublished misses, dropped the oldest\n"
@@ -1687,7 +1686,7 @@ fn a_helper_lost_after_the_start_turns_dense_down_and_answers_lexical_only_until
     assert_eq!(health().dense_error, None);
     assert_eq!(search(&socket, &query).lexical_only, None);
 
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(
         stderr,
         "garden: embedder: down: helper pipe: the helper closed it\ngarden: embedder: back\n"
@@ -2102,7 +2101,7 @@ fn a_failed_seedbed_done_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: seedbed_done failed: sqlite_constraint\n");
 }
 
@@ -2797,7 +2796,7 @@ fn a_failed_forget_done_is_counted_in_health_and_named_on_stderr() {
     let health: c7::Health = serde_json::from_slice(&ok(&socket, "health", &json!({}))).unwrap();
     assert_eq!(health.failed_proposes, 1);
 
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert_eq!(stderr, "garden: forget_done failed: sqlite_constraint\n");
 }
 
@@ -3302,7 +3301,7 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
         search(&socket, &json!({"q": "plum cake"})).lexical_only,
         None
     );
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert!(
         stderr.contains(&format!("garden: embedder: down: {reason}\n")),
         "{stderr}"
@@ -3345,7 +3344,7 @@ fn a_daemon_restarted_after_a_failed_check_starts_lexical_only_and_a_passed_chec
     let health = health_of(&scratch);
     assert_eq!(health.dense, c7::DenseState::Down);
     assert_eq!(health.dense_error.as_deref(), Some(reason.as_str()));
-    let stderr = stopped(second);
+    let stderr = second.stopped();
     assert!(
         stderr.starts_with(&format!(
             "garden: embedder: starting lexical-only, dense down until the model file verifies \
@@ -3404,7 +3403,7 @@ fn a_helper_refusing_a_corrupted_file_starts_the_daemon_lexical_only_and_every_o
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-    let stderr = stopped(daemon);
+    let stderr = daemon.stopped();
     assert!(
         stderr.starts_with("garden: embedder: starting lexical-only, "),
         "{stderr}"
