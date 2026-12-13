@@ -475,6 +475,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.judged_conflict.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.lexical_only.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.one.json");
+    roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.passage.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.unprocessed.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.with_ids.json");
     roundtrip::<c::SeedbedDoneRequest>("c7/valid/SeedbedDoneRequest.mixed.json");
