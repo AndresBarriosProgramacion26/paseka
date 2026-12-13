@@ -576,7 +576,7 @@ fn the_apply_command_prints_its_counts_applies_once_and_refuses_a_missing_store_
         apply(&[OsStr::new("--from"), old.as_os_str()]),
     ] {
         assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert_eq!(out.stdout, []);
+        assert!(out.stdout.is_empty(), "{out:?}");
     }
     assert!(!missing.exists());
 }
