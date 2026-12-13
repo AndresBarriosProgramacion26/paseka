@@ -10,15 +10,15 @@ use std::time::Instant;
 
 use paseka_garden::model::{
     Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, Hardness, PlaceAttrs, Polarity,
-    PreferenceAttrs, Provenance, Sensitivity, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
-    VisitAttrs, WikidataQid,
+    PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Ttl, TtlKind, TtlRule, TtlTable,
+    Viewer, VisitAttrs, WikidataQid,
 };
 use paseka_garden::store::{
     ForgetRef, Indexed, MergeOrigin, ModelChecks, SeedRecord, Store, StoreError, parse_domains,
     starting_domains,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, fact, visit_with};
+use support::{candidate, entity, fact, person, space, visit_with};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -241,8 +241,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            19,
-            "schema version 19 is newer than 18: run the build that wrote it",
+            20,
+            "schema version 20 is newer than 19: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -272,7 +272,7 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(upgraded.schema_version().unwrap(), 19);
     assert_eq!(
         upgraded
             .entity(&EntityId("e1".into()))
@@ -328,7 +328,120 @@ fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
         .execute_batch("DROP TABLE merge_verdicts; DROP TABLE merge_journal;")
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 18);
+    assert_eq!(store.schema_version().unwrap(), 19);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// Each of `facts` has exactly its own `source_ref` as its one source, with no space, and only
+/// the owner sees it.
+fn assert_owner_only(store: &Store, facts: &[(&str, &str, i64)]) {
+    for &(id, source_ref, observed_at) in facts {
+        let id = FactId(id.into());
+        assert_eq!(
+            store.sources(&id).unwrap(),
+            [Source {
+                source_ref: source_ref.into(),
+                observed_at,
+                posted: None,
+            }],
+            "{id:?}"
+        );
+        assert!(store.visible(&id, &Viewer::Owner).unwrap(), "{id:?}");
+        assert!(!store.visible(&id, &person("p-bob")).unwrap(), "{id:?}");
+    }
+}
+
+/// A store of v0.1.0-alpha.9 with facts takes the tables of sources, memberships and grants at
+/// its first open, and each of its facts gets its one source with no space, so it stays
+/// owner-only, a public one too and for a person who is a member of a space.
+#[test]
+fn the_facts_of_a_store_at_version_17_stay_owner_only_after_the_upgrade() {
+    let dir = TempDir::new("v17-sources");
+    let path = dir.0.join("garden.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(&alpha9_ddl(include_str!(
+            "fixtures/store-v0.1.0-alpha.9.schema"
+        )))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO entities (id, kind, name, name_norm)
+             VALUES ('p-mira', 'person', 'Mira', 'mira'), ('p-bob', 'person', 'Bob', 'bob');
+             INSERT INTO facts (id, entity, text, ttl_kind, valid_from, recorded_at, source_kind,
+                 source_ref, observed_at, sensitivity)
+             VALUES ('f-public', 'p-mira', 'Mira likes jazz', 'personal', {NOW}, {NOW}, 'owner',
+                     'msg:1', {NOW}, 'public'),
+                    ('f-private', 'p-mira', 'Mira sees a dentist', 'personal', {NOW}, {NOW},
+                     'raw', 'archive:2', {}, 'private');",
+            NOW - HOUR
+        ))
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 19);
+    store
+        .join_space(&EntityId("p-bob".into()), &space("group"), NOW - DAY)
+        .unwrap();
+    assert_owner_only(
+        &store,
+        &[
+            ("f-public", "msg:1", NOW),
+            ("f-private", "archive:2", NOW - HOUR),
+        ],
+    );
+}
+
+/// A store at version 18 with facts takes the tables of sources, memberships and grants at its
+/// next open, ends with the schema of a fresh store, and each of its facts gets its one source
+/// with no space.
+#[test]
+fn the_facts_of_a_store_at_version_18_stay_owner_only_after_the_upgrade() {
+    let dir = TempDir::new("v18-sources");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    drop(Store::open(&fresh).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    for (id, name) in [("p-mira", "Mira"), ("p-bob", "Bob")] {
+        store
+            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    store
+        .insert_facts(&[
+            fact("f-public", "p-mira", "Mira likes jazz", NOW, NOW),
+            Fact {
+                sensitivity: Sensitivity::Private,
+                ..fact(
+                    "f-private",
+                    "p-mira",
+                    "Mira sees a dentist",
+                    NOW,
+                    NOW + HOUR,
+                )
+            },
+        ])
+        .unwrap();
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
+             PRAGMA user_version = 18;",
+        )
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 19);
+    assert_owner_only(
+        &store,
+        &[
+            ("f-public", "msg:f-public", NOW),
+            ("f-private", "msg:f-private", NOW + HOUR),
+        ],
+    );
     drop(store);
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),

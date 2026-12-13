@@ -1,5 +1,7 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
-//! lexical garden, the entity, fact and candidate builders and the seedbed record writer.
+//! lexical garden, the synthetic garden of the visibility rule with its space, source, viewer
+//! and membership builders, the entity, fact and candidate builders and the seedbed record
+//! writer.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -15,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use paseka_garden::api::{ApiConfig, Garden, Hybrid};
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
-    TtlKind, VisitAttrs,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Posted, Provenance, Sensitivity, Source,
+    SourceKind, Space, TtlKind, Viewer, VisitAttrs,
 };
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::store::Store;
@@ -72,12 +74,7 @@ impl Drop for Scratch {
 /// The C7 garden of the people `(id, name)` and `facts`, without an embedder or reranker, so
 /// retrieval and hints are lexical.
 pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden {
-    let mut store = Store::open_in_memory().unwrap();
-    for (id, name) in people {
-        store
-            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
-            .unwrap();
-    }
+    let mut store = people_store(people);
     store.insert_facts(facts).unwrap();
     Garden::new(
         store,
@@ -85,6 +82,143 @@ pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden 
         ApiConfig::default(),
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
+}
+
+/// An in-memory store holding the people `(id, name)`.
+pub(crate) fn people_store(people: &[(&str, &str)]) -> Store {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, name) in people {
+        store
+            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    store
+}
+
+/// The space `chat` of the channel `telegram`.
+pub(crate) fn space(chat: &str) -> Space {
+    Space {
+        channel: "telegram".into(),
+        chat: chat.into(),
+    }
+}
+
+/// The source `source_ref`, observed and posted in `space` at `at`.
+pub(crate) fn posted(source_ref: &str, space: &Space, at: i64) -> Source {
+    Source {
+        source_ref: source_ref.into(),
+        observed_at: at,
+        posted: Some(Posted {
+            space: space.clone(),
+            at,
+        }),
+    }
+}
+
+/// The person `id` as a viewer.
+pub(crate) fn person(id: &str) -> Viewer {
+    Viewer::Person(entity_id(id))
+}
+
+/// Opens the interval of `person` in `space` at `joined` and closes it at `left`, if any.
+pub(crate) fn member(
+    store: &mut Store,
+    person: &str,
+    space: &Space,
+    joined: i64,
+    left: Option<i64>,
+) {
+    store.join_space(&entity_id(person), space, joined).unwrap();
+    if let Some(left) = left {
+        store.leave_space(&entity_id(person), space, left).unwrap();
+    }
+}
+
+/// When [`visibility_garden`] starts.
+pub(crate) const T0: i64 = 1_800_000_000;
+
+/// When Bob joins `group` of [`visibility_garden`].
+pub(crate) const BOB_JOINS: i64 = T0 + 10 * 3_600;
+/// When Bob leaves `group` of [`visibility_garden`].
+pub(crate) const BOB_LEAVES: i64 = T0 + 20 * 3_600;
+/// When Bob joins `group` of [`visibility_garden`] again.
+pub(crate) const BOB_REJOINS: i64 = T0 + 30 * 3_600;
+
+/// A group fact `id` posted in `group` at `at`, of sensitivity `sensitivity`.
+fn group_fact(store: &mut Store, id: &str, at: i64, sensitivity: Sensitivity) {
+    let f = Fact {
+        sensitivity,
+        ..fact(id, "p-alice", "Alice plans a trip to Lisbon", at, T0)
+    };
+    let source = posted(&format!("msg:{id}"), &space("group"), at);
+    store.insert_sourced_fact(&f, &[source]).unwrap();
+}
+
+/// The synthetic garden of the visibility rule: Alice (`p-alice`), Bob (`p-bob`) and Carol
+/// (`p-carol`); the spaces `group` and `alice`, Alice's private chat with the bot. Alice is in
+/// both from [`T0`] on; Bob is in `group` over [`BOB_JOINS`] to [`BOB_LEAVES`] and again from
+/// [`BOB_REJOINS`]; Carol is in neither. Its facts, all about Alice but `cake`:
+/// - `before`, `while-in`, `gap` and `back`: public, posted in `group` an hour before Bob joins,
+///   an hour after he joins, an hour after he leaves, and an hour after he rejoins;
+/// - `both`: public, one source in `alice` and one in `group`, both while Bob was in `group`;
+/// - `private` and `secret`: posted in `group` an hour after Bob rejoins;
+/// - `owner-said` and `cake` (about the item `i-cake`): written by `Store::insert_fact`, with
+///   no space.
+pub(crate) fn visibility_garden() -> Store {
+    let mut store = people_store(&[("p-alice", "Alice"), ("p-bob", "Bob"), ("p-carol", "Carol")]);
+    store
+        .upsert_entity(&entity("i-cake", EntityKind::Item, "Lemon cake", &[]))
+        .unwrap();
+    let (group, alice) = (space("group"), space("alice"));
+    member(&mut store, "p-alice", &group, T0, None);
+    member(&mut store, "p-alice", &alice, T0, None);
+    member(&mut store, "p-bob", &group, BOB_JOINS, Some(BOB_LEAVES));
+    member(&mut store, "p-bob", &group, BOB_REJOINS, None);
+    let hour = 3_600;
+    for (id, at) in [
+        ("before", BOB_JOINS - hour),
+        ("while-in", BOB_JOINS + hour),
+        ("gap", BOB_LEAVES + hour),
+        ("back", BOB_REJOINS + hour),
+    ] {
+        group_fact(&mut store, id, at, Sensitivity::Public);
+    }
+    group_fact(
+        &mut store,
+        "private",
+        BOB_REJOINS + hour,
+        Sensitivity::Private,
+    );
+    let vault_ref = "vault:alice-passport".to_owned();
+    group_fact(
+        &mut store,
+        "secret",
+        BOB_REJOINS + hour,
+        Sensitivity::Secret { vault_ref },
+    );
+    let at = BOB_JOINS + hour;
+    store
+        .insert_sourced_fact(
+            &fact("both", "p-alice", "Alice moves to Porto", at, T0),
+            &[
+                posted("msg:both", &alice, at),
+                posted("msg:both-group", &group, at),
+            ],
+        )
+        .unwrap();
+    store
+        .insert_fact(&fact("owner-said", "p-alice", "Alice likes jazz", T0, T0))
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "cake",
+            "i-cake",
+            "The lemon cake needs two lemons",
+            T0,
+            T0,
+        ))
+        .unwrap();
+    store
 }
 
 /// A public entity without a domain or attributes.

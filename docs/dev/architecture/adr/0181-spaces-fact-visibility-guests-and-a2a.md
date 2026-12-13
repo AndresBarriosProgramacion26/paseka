@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-12-12
-Affects: none
+Affects: crates/garden, contract:C7
 Relates to: ADR-0004 (the split of the A2A gate into a product and glue, C5), ADR-0083 (the gate's protocol updates in the owner's chat), ADR-0051 (memory layers: journal, archive, forest), ADR-0077 (the engine sees the garden), ADR-0046 and ADR-0047 (C7, `private`, sensitivity), ADR-0081 (provenance of facts), ADR-0096 (the judge of new facts and its supersede rule), ADR-0178 (night merges of entities), ADR-0128 (the stash), ADR-0022 (turn origin); paseka-gate ADR 0002 (no approve tool), 0006 (trust levels T0 to T3, shelves), 0011 (peer-turn protection levels), 0013 (tenant address and keys), 0017 (conversation trust), 0018 (source registry), 0020 (pairing and verified peers)
 
 ## Context
@@ -16,9 +16,9 @@ for every message (ADR-0004, ADR-0083). The bot takes part in no chat but the ow
 The owner wants the bot to talk with other people and with their agents: in a private chat with
 one person, in a group the bot was added to, and agent to agent. The owner decided how in a
 discussion of 2026-12-12; this record fixes those decisions as architecture, splits the work
-between `paseka` and `pasekahq/paseka-gate`, and states the contract between them. Nothing of
-it is built yet; each build step below gets its own ADR where it changes a crate, a contract or
-a dependency.
+between `paseka` and `pasekahq/paseka-gate`, and states the contract between them. Section 12
+records how build step 1 is built in the garden; each later build step gets its own ADR where
+it changes a crate, a contract or a dependency.
 
 Two risks shape every rule here. A guest must never learn what the owner did not let them learn,
 and the model running a guest's turn is assumed to be taken over by that guest (paseka-gate
@@ -108,10 +108,10 @@ Two further rules keep a view honest:
   and never reveals the newer content. Entity names and aliases follow the same rule as facts; a
   view shows an entity name only when a visible source attests it.
 
-Today a fact has one `source_ref` and a `proof_count` (`Provenance`, `crates/garden`). Keeping
-the set of sources is a store change with its own ADR; facts written before it keep their one
-source, which resolves to no chat with the bot for every existing fact, so they stay owner-only:
-no migration widens anything.
+A fact's `Provenance` (`crates/garden`) keeps one `source_ref` and a `proof_count`; the store
+keeps the set of its sources beside it (section 12, step 1 as built). Facts written before the
+set existed keep their one source, which resolves to no chat with the bot for every existing
+fact, so they stay owner-only: no migration widens anything.
 
 ### 6. Merges keep the narrower visibility
 
@@ -249,13 +249,48 @@ until then this section is the agreed shape.
 ### 12. Build order
 
 1. Garden: the set of sources per fact, membership intervals, grants, the view filter in the
-   store, the merge rule; the synthetic leak test of section 7 (ADR for `crates/garden`, C7).
+   store, the merge rule; the synthetic leak test of section 7 (this record, `crates/garden`,
+   C7; step 1 as built, below).
 2. Channels and archive: spaces outside the owner's chat, membership events, chat metadata on
    archive items (ADR for `crates/channels`, C10).
 3. Engine: the guest turn with its reduced tool set and a session per space (ADR for
    `crates/engine`).
 4. Gate: the principal in C5, recognition, binding of agents, trust and settings (ADRs in
    `pasekahq/paseka-gate`, then the pin and the vendored C5 here, ADR-0004).
+
+#### Step 1 as built
+
+The garden's store (`crates/garden`, schema version 19) keeps three tables beside `facts`, and
+one check over them.
+
+- Sources (`fact_sources`): one row per source of a fact version, with its `source_ref`, its
+  `observed_at` and an optional space: the channel, the chat id and the time the message was
+  posted there. The writer resolves the space when it writes the fact, from the channel's or
+  the archive item's metadata, never from message text. A source without a space resolves to
+  no chat with the bot, so it is owner-only. Every fact version has at least one source, its
+  own `facts.source_ref` among them: the existing write path (`Store::insert_fact`) writes that
+  one source without a space in the fact's unit of work, `Store::insert_sourced_fact` writes
+  the sources its writer resolved, and a closed copy of a version (a slice, an entity merge's
+  move, a restore) takes the sources of its original. The upgrade to version 19 gives every
+  existing fact its own `facts.source_ref` without a space, so every existing fact stays
+  owner-only. The sources of duplicate proposals (`edge::PROOFS`) are not sources of the fact
+  they confirm.
+- Membership intervals (`memberships`): one row per interval of a person in a space, keyed by
+  the garden entity id of the person card (the `person` of the principal, section 11) and the
+  space, with `joined_at` and an optional `left_at`. An interval is half-open, from `joined_at`
+  up to but not including `left_at`, and open while `left_at` is absent. A person has at most
+  one open interval per space; a rejoin opens a new row (`Store::join_space`,
+  `Store::leave_space`).
+- Grants (`grants`): an owner's record naming one person and one target, a fact version or
+  every fact of one entity (`Store::grant`). There is no grant of a section.
+- Visibility (`Store::visible`): the one check of sections 5 and 8, for a fact version and a
+  viewer, the owner or a person entity id. The owner sees every fact. A person sees a fact only
+  when it is `Public` and either each of its sources has a space whose posted time falls inside
+  one of that person's intervals in that space, or a grant names the fact or its entity for
+  that person. A fact without sources is owner-only.
+
+No C7 read applies the check: the view filter of section 7, the merge rule of section 6 and
+the leak test are not built.
 
 ## Consequences
 

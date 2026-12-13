@@ -32,9 +32,9 @@ use serde_json::{Value, json};
 
 use crate::edge::{secs, seed_ref, ttl_kind};
 use crate::model::{
-    Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, Hardness, ModelError, PlaceAttrs,
-    Polarity, PreferenceAttrs, Provenance, Sensitivity, SourceKind, Times, Ttl, TtlKind, TtlTable,
-    UnixTime, VisitAttrs, WikidataQid,
+    Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Hardness, ModelError,
+    PlaceAttrs, Polarity, Posted, PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind,
+    Space, Times, Ttl, TtlKind, TtlTable, UnixTime, Viewer, VisitAttrs, WikidataQid,
 };
 use crate::wire::c7;
 use crate::{morph, translit};
@@ -44,9 +44,10 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA` then `SCHEMA_18`.
-/// A store of [`ALPHA9_VERSION`] is upgraded to it at open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 18;
+/// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`, then
+/// `SCHEMA_19`. A store of [`ALPHA9_VERSION`] or `18` is upgraded to it at open; an older one is
+/// refused.
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -435,6 +436,65 @@ CREATE TABLE IF NOT EXISTS merge_verdicts (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS merge_verdicts_pair ON merge_verdicts(a, b);
 ";
+
+/// What schema 19 adds: the sources of each fact, the membership intervals of people in spaces
+/// and the owner's grants (ADR-0181 sections 3, 5 and 8). Every fact without a source takes its
+/// own `source_ref` with no space, so it stays visible to the owner only.
+const SCHEMA_19: &str = r"
+-- A source's space is the channel and chat of the message it resolves to, posted at
+-- `posted_at`; all three or none.
+CREATE TABLE IF NOT EXISTS fact_sources (
+    fact TEXT NOT NULL REFERENCES facts(id),
+    source_ref TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    channel TEXT,
+    chat TEXT,
+    posted_at INTEGER,
+    CHECK ((channel IS NULL) = (chat IS NULL) AND (chat IS NULL) = (posted_at IS NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS fact_sources_fact ON fact_sources(fact);
+-- One row per interval; a rejoin opens a new one, so a person has at most one open interval
+-- per space.
+CREATE TABLE IF NOT EXISTS memberships (
+    id INTEGER PRIMARY KEY,
+    person TEXT NOT NULL REFERENCES entities(id),
+    channel TEXT NOT NULL,
+    chat TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    left_at INTEGER,
+    CHECK (left_at IS NULL OR left_at >= joined_at)
+) STRICT;
+CREATE INDEX IF NOT EXISTS memberships_person ON memberships(person, channel, chat, joined_at);
+CREATE UNIQUE INDEX IF NOT EXISTS memberships_open ON memberships(person, channel, chat)
+    WHERE left_at IS NULL;
+CREATE TABLE IF NOT EXISTS grants (
+    id INTEGER PRIMARY KEY,
+    person TEXT NOT NULL REFERENCES entities(id),
+    fact TEXT REFERENCES facts(id),
+    entity TEXT REFERENCES entities(id),
+    granted_at INTEGER NOT NULL,
+    CHECK ((fact IS NULL) <> (entity IS NULL))
+) STRICT;
+CREATE INDEX IF NOT EXISTS grants_person ON grants(person);
+INSERT INTO fact_sources (fact, source_ref, observed_at)
+    SELECT f.id, f.source_ref, f.observed_at FROM facts f
+    WHERE NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact = f.id);
+";
+
+/// A public fact over alias `f` that the person `:viewer` may see: every one of its sources
+/// was posted in a space while they were a member of it, or a grant names the fact or its
+/// entity for them (ADR-0181 sections 5 and 8). Intervals are half-open, `[joined_at, left_at)`.
+const SEEN_BY: &str = "f.sensitivity = 'public' AND (
+    (EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact = f.id)
+     AND NOT EXISTS (
+        SELECT 1 FROM fact_sources s WHERE s.fact = f.id AND NOT EXISTS (
+            SELECT 1 FROM memberships m
+            WHERE m.person = :viewer AND m.channel = s.channel AND m.chat = s.chat
+              AND m.joined_at <= s.posted_at
+              AND (m.left_at IS NULL OR s.posted_at < m.left_at))))
+    OR EXISTS (
+        SELECT 1 FROM grants g
+        WHERE g.person = :viewer AND (g.fact = f.id OR g.entity = f.entity)))";
 
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
 /// same text this often will do it again, and each crash costs a restart.
@@ -867,9 +927,7 @@ impl Store {
     ///
     /// SQLite errors.
     pub fn schema_version(&self) -> Result<i64, StoreError> {
-        Ok(self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        user_version(&self.conn)
     }
 
     /// Runs `f` as one unit of work: what it writes through the store commits when it returns
@@ -1473,9 +1531,32 @@ impl Store {
     /// duplicate id, an unknown entity or domain, a never-cached kind, an expiry not after both
     /// the observation and the recording, or a version older than the one it would replace.
     pub fn insert_fact(&mut self, f: &Fact) -> Result<(), StoreError> {
+        self.insert_sourced_fact(f, &[Source::unposted(&f.provenance)])
+    }
+
+    /// [`Store::insert_fact`] with the fact's `sources` as resolved by its writer, written in
+    /// the same unit of work.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::insert_fact`]; [`StoreError::Invalid`] also when `sources` lacks the fact's
+    /// own `source_ref` or holds an empty `source_ref` or space.
+    pub fn insert_sourced_fact(&mut self, f: &Fact, sources: &[Source]) -> Result<(), StoreError> {
+        if !sources
+            .iter()
+            .any(|s| s.source_ref == f.provenance.source_ref)
+        {
+            return invalid(format!(
+                "fact {}: its source {} is not among its sources",
+                f.id.0, f.provenance.source_ref
+            ));
+        }
+        for s in sources {
+            s.validate()?;
+        }
         let f = self.prepare_fact(f)?;
         let tx = Unit::begin(&self.conn)?;
-        insert_version(&tx, &f)?;
+        insert_version(&tx, &f, sources)?;
         tx.commit()?;
         Ok(())
     }
@@ -1492,7 +1573,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let tx = Unit::begin(&self.conn)?;
         for f in &facts {
-            insert_version(&tx, f)?;
+            insert_version(&tx, f, &[Source::unposted(&f.provenance)])?;
         }
         tx.commit()?;
         Ok(())
@@ -1658,6 +1739,187 @@ impl Store {
              ORDER BY f.recorded_at, f.valid_from, f.seq"
         );
         query_facts(&self.conn, &sql, params![e.0])
+    }
+
+    /// The sources of the fact version `id`, in the order they were written.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown fact; SQLite errors.
+    pub fn sources(&self, id: &FactId) -> Result<Vec<Source>, StoreError> {
+        known_fact(&self.conn, id)?;
+        let rows: Vec<SourceRow> = self
+            .conn
+            .prepare(
+                "SELECT source_ref, observed_at, channel, chat, posted_at FROM fact_sources
+                 WHERE fact = ?1 ORDER BY rowid",
+            )?
+            .query_map([&id.0], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(source_ref, observed_at, channel, chat, posted_at)| {
+                let posted = match (channel, chat, posted_at) {
+                    (None, None, None) => None,
+                    (Some(channel), Some(chat), Some(at)) => Some(Posted {
+                        space: Space { channel, chat },
+                        at,
+                    }),
+                    _ => {
+                        return Err(StoreError::Corrupt(format!(
+                            "fact {}: source {source_ref} has part of a space",
+                            id.0
+                        )));
+                    }
+                };
+                Ok(Source {
+                    source_ref,
+                    observed_at,
+                    posted,
+                })
+            })
+            .collect()
+    }
+
+    /// Opens an interval of `person` in `space` at `at`, as the channel reported them added or
+    /// first seen.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown person; [`StoreError::Invalid`] for an entity
+    /// that is not a live person, an empty space, an interval already open, or an `at` before
+    /// the end of an earlier interval.
+    pub fn join_space(
+        &mut self,
+        person: &EntityId,
+        space: &Space,
+        at: UnixTime,
+    ) -> Result<(), StoreError> {
+        space.validate()?;
+        let tx = Unit::begin(&self.conn)?;
+        live_person(&tx, person)?;
+        let (open, last_left): (i64, Option<UnixTime>) = tx.query_row(
+            "SELECT count(*) FILTER (WHERE left_at IS NULL), max(left_at) FROM memberships
+             WHERE person = ?1 AND channel = ?2 AND chat = ?3",
+            params![person.0, space.channel, space.chat],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if open > 0 {
+            return invalid(format!(
+                "{} is already a member of {}/{}",
+                person.0, space.channel, space.chat
+            ));
+        }
+        if let Some(left) = last_left
+            && at < left
+        {
+            return invalid(format!(
+                "{} joined {}/{} at {at}, before leaving it at {left}",
+                person.0, space.channel, space.chat
+            ));
+        }
+        tx.execute(
+            "INSERT INTO memberships (person, channel, chat, joined_at) VALUES (?1, ?2, ?3, ?4)",
+            params![person.0, space.channel, space.chat, at],
+        )?;
+        tx.commit()
+    }
+
+    /// Closes the open interval of `person` in `space` at `at`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] when no interval is open or `at` precedes its start.
+    pub fn leave_space(
+        &mut self,
+        person: &EntityId,
+        space: &Space,
+        at: UnixTime,
+    ) -> Result<(), StoreError> {
+        let tx = Unit::begin(&self.conn)?;
+        let open: Option<(i64, UnixTime)> = tx
+            .query_row(
+                "SELECT id, joined_at FROM memberships
+                 WHERE person = ?1 AND channel = ?2 AND chat = ?3 AND left_at IS NULL",
+                params![person.0, space.channel, space.chat],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, joined)) = open else {
+            return invalid(format!(
+                "{} is not a member of {}/{}",
+                person.0, space.channel, space.chat
+            ));
+        };
+        if at < joined {
+            return invalid(format!(
+                "{} left {}/{} at {at}, before joining it at {joined}",
+                person.0, space.channel, space.chat
+            ));
+        }
+        tx.execute(
+            "UPDATE memberships SET left_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        tx.commit()
+    }
+
+    /// Records the owner's grant of `target` to `person` at `at`; returns its row's id. Only an
+    /// owner turn may call it (ADR-0181 section 8).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown person, fact or entity; [`StoreError::Invalid`]
+    /// for a person that is not a live person entity or a merged target entity.
+    pub fn grant(
+        &mut self,
+        target: &GrantTarget,
+        person: &EntityId,
+        at: UnixTime,
+    ) -> Result<i64, StoreError> {
+        let tx = Unit::begin(&self.conn)?;
+        live_person(&tx, person)?;
+        let (fact, entity) = match target {
+            GrantTarget::Fact(f) => {
+                known_fact(&tx, f)?;
+                (Some(f.0.as_str()), None)
+            }
+            GrantTarget::Entity(e) => match standing(&tx, e)? {
+                Standing::Unknown => return Err(StoreError::NotFound(format!("entity {}", e.0))),
+                Standing::Merged(into) => {
+                    return invalid(format!("entity {} was merged into {into}", e.0));
+                }
+                Standing::Live => (None, Some(e.0.as_str())),
+            },
+        };
+        tx.execute(
+            "INSERT INTO grants (person, fact, entity, granted_at) VALUES (?1, ?2, ?3, ?4)",
+            params![person.0, fact, entity, at],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Whether `viewer` may see the fact version `id`: the owner sees every fact; a person sees
+    /// a public fact whose every source was posted in a space while they were a member of it,
+    /// or one a grant names, by itself or by its entity, for them. The one visibility check.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown fact; SQLite errors.
+    pub fn visible(&self, id: &FactId, viewer: &Viewer) -> Result<bool, StoreError> {
+        known_fact(&self.conn, id)?;
+        let Viewer::Person(person) = viewer else {
+            return Ok(true);
+        };
+        let sql = format!("SELECT {SEEN_BY} FROM facts f WHERE f.id = :id");
+        Ok(self.conn.query_row(
+            &sql,
+            rusqlite::named_params! {":id": id.0, ":viewer": person.0},
+            |r| r.get(0),
+        )?)
     }
 
     /// FTS5 search over fact text and the entity's name and aliases, and over seedbed records,
@@ -2993,39 +3255,26 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The tables of [`SCHEMA_18`]. A build of main between #731 and #735 wrote version 18 with only
-/// the index on `facts(superseded_by)`; a store it left lacks these and takes [`SCHEMA_18`] again.
-const SCHEMA_18_TABLES: &str = "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
-     AND name IN ('merge_journal', 'merge_verdicts')";
-
-/// Creates [`SCHEMA`] and [`SCHEMA_18`] in an empty database (`user_version` 0) and adds
-/// [`SCHEMA_18`] to a store of [`ALPHA9_VERSION`], each in one immediate transaction, so a failed
-/// change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is when it holds
-/// the tables of [`SCHEMA_18`], completes it with [`SCHEMA_18`] when it does not, and refuses any
-/// other.
+/// Creates [`SCHEMA`], [`SCHEMA_18`] and [`SCHEMA_19`] in an empty database (`user_version` 0)
+/// and adds [`SCHEMA_18`] and [`SCHEMA_19`] to a store of [`ALPHA9_VERSION`] or `18`, each in one
+/// immediate transaction, so a failed change leaves the store as it was; opens a store of
+/// [`SCHEMA_VERSION`] as it is and refuses any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
-    let version = |c: &Connection| -> Result<i64, StoreError> {
-        Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
-    };
-    let current = |c: &Connection| -> Result<bool, StoreError> {
-        Ok(version(c)? == SCHEMA_VERSION
-            && c.query_row(SCHEMA_18_TABLES, [], |r| r.get::<_, i64>(0))? == 2)
-    };
-    if current(&*conn)? {
+    if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
     }
     // Read again under the write lock: another process may have created or upgraded it.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if current(&tx)? {
+    let have = user_version(&tx)?;
+    if have == SCHEMA_VERSION {
         return Ok(());
     }
-    let have = version(&tx)?;
     if have > SCHEMA_VERSION {
         return invalid(format!(
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 && have != ALPHA9_VERSION && have != SCHEMA_VERSION {
+    if have != 0 && have != ALPHA9_VERSION && have != 18 {
         return invalid(format!(
             "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
              writes, and no build upgrades a store that old: remove the store or reinstall"
@@ -3035,9 +3284,45 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
         tx.execute_batch(SCHEMA)?;
     }
     tx.execute_batch(SCHEMA_18)?;
+    tx.execute_batch(SCHEMA_19)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
+}
+
+/// One `fact_sources` row: `source_ref`, `observed_at`, `channel`, `chat`, `posted_at`.
+type SourceRow = (
+    String,
+    UnixTime,
+    Option<String>,
+    Option<String>,
+    Option<UnixTime>,
+);
+
+/// Fails with [`StoreError::NotFound`] unless the fact version `id` exists.
+fn known_fact(c: &Connection, id: &FactId) -> Result<(), StoreError> {
+    if exists(c, "SELECT 1 FROM facts WHERE id = ?1", &id.0)? {
+        Ok(())
+    } else {
+        Err(StoreError::NotFound(format!("fact {}", id.0)))
+    }
+}
+
+/// Fails unless `id` is a live entity of kind person: [`StoreError::NotFound`] for an unknown
+/// one, [`StoreError::Invalid`] for another kind or a merged one.
+fn live_person(c: &Connection, id: &EntityId) -> Result<(), StoreError> {
+    let e = load_entity(c, id)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", id.0)))?;
+    if e.kind != EntityKind::Person {
+        return invalid(format!("entity {} is not a person", id.0));
+    }
+    if let Standing::Merged(into) = standing(c, id)? {
+        return invalid(format!("entity {} was merged into {into}", id.0));
+    }
+    Ok(())
+}
+
+fn user_version(c: &Connection) -> Result<i64, StoreError> {
+    Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
 }
 
 /// A name as matched: lowercase, with runs of whitespace as one space and none at the ends.
@@ -3457,7 +3742,7 @@ fn overlap(a: &Fact, b: &Fact) -> bool {
     a.valid_to.is_none_or(|t| b.valid_from < t) && b.valid_to.is_none_or(|t| a.valid_from < t)
 }
 
-fn insert_version(tx: &Connection, f: &Fact) -> Result<(), StoreError> {
+fn insert_version(tx: &Connection, f: &Fact, sources: &[Source]) -> Result<(), StoreError> {
     let id = &f.id.0;
     if exists(tx, "SELECT 1 FROM facts WHERE id = ?1", id)? {
         return invalid(format!("fact {id}: id already exists"));
@@ -3528,7 +3813,23 @@ fn insert_version(tx: &Connection, f: &Fact) -> Result<(), StoreError> {
             }
         }
     }
-    write_row(tx, clipped.as_ref().unwrap_or(f))
+    write_row(tx, clipped.as_ref().unwrap_or(f))?;
+    for src in sources {
+        let posted = src.posted.as_ref();
+        tx.execute(
+            "INSERT INTO fact_sources (fact, source_ref, observed_at, channel, chat, posted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                f.id.0,
+                src.source_ref,
+                src.observed_at,
+                posted.map(|p| p.space.channel.as_str()),
+                posted.map(|p| p.space.chat.as_str()),
+                posted.map(|p| p.at)
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// Sets `superseded_at` of the current version `f`, and `superseded_by` if a version replaces it.
@@ -3571,6 +3872,12 @@ fn write_copy(tx: &Connection, from: &FactId, mut c: Fact) -> Result<FactId, Sto
     }
     write_row(tx, &c)?;
     copy_vectors(tx, from, &c.id)?;
+    tx.execute(
+        "INSERT INTO fact_sources (fact, source_ref, observed_at, channel, chat, posted_at)
+         SELECT ?2, source_ref, observed_at, channel, chat, posted_at FROM fact_sources
+         WHERE fact = ?1 ORDER BY rowid",
+        params![from.0, c.id.0],
+    )?;
     tx.execute(
         "INSERT INTO pins (fact, pinned_at) SELECT ?2, pinned_at FROM pins WHERE fact = ?1",
         params![from.0, c.id.0],

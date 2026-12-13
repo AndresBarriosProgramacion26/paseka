@@ -30,12 +30,21 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
 - `store` owns the SQLite schema (ADR-0044): `SCHEMA`, the one v0.1.0-alpha.9 writes at version
   17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
-  `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
-  created whole in an empty database in one transaction; `SCHEMA_VERSION` is 18. A store of
-  version 17 is upgraded at open, in one immediate transaction, by the same `SCHEMA_18`, so it
-  ends with the schema a fresh store gets; an older or newer store is refused. Stores of
-  alpha.9 must keep opening: a later schema change bumps the version and upgrades stores of 17
-  and 18 the same way. Secret facts never reach `fact_fts` or `fact_vectors`.
+  `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts) and
+  `SCHEMA_19` (sources, membership intervals and grants, ADR-0181), created whole in an empty
+  database in one transaction; `SCHEMA_VERSION` is 19. A store of version 17 or 18 is upgraded
+  at open, in one immediate transaction, by the same `SCHEMA_18` and `SCHEMA_19`, so it ends
+  with the schema a fresh store gets; an older or newer store is refused. Stores of alpha.9
+  must keep opening: a later schema change bumps the version and upgrades stores of 17 and
+  every later version the same way. Secret facts never reach `fact_fts` or `fact_vectors`.
+- Every fact version has at least one row of `fact_sources`, its own `source_ref` among them,
+  written in the unit of work that writes the fact; a copy (a slice, a merge, a restore) takes
+  the sources of its original. A source has a space (channel, chat, posted time) only when its
+  writer resolved one; `Store::insert_fact` writes none. `Store::visible` is the one visibility
+  check of ADR-0181 sections 5 and 8: the owner sees every fact; a person sees a public fact
+  whose every source was posted in a space during one of their membership intervals there
+  (`Store::join_space`, `Store::leave_space`), or one an owner's `Store::grant` names, by
+  itself or by its entity. No C7 read applies it yet.
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,
