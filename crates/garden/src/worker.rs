@@ -396,11 +396,11 @@ impl<C: Clock> Worker<C> {
     ///   dropped and are embedded again), and a ready helper of another digest, the file
     ///   replaced under it, is restarted on the new file (another model id: the vectors of the
     ///   old one go, [`Store::drop_other_vectors`]).
-    /// - Corrupted: the helper is stopped and held down, so `search` and `pointers` answer
-    ///   lexical-only and no passage is embedded, and the store records the failure and drops
-    ///   the vectors computed since the last passed check in one unit of work
-    ///   ([`Store::model_check_failed`]). Two stderr lines: `garden: embedder: down: <reason>`
-    ///   and how many vectors went.
+    /// - Corrupted: the store records the failure and drops the vectors computed since the last
+    ///   passed check in one unit of work ([`Store::model_check_failed`]); only then is the
+    ///   helper stopped and held down, so `search` and `pointers` answer lexical-only, no passage
+    ///   is embedded, and a daemon killed once `health` says down starts lexical-only again. Two
+    ///   stderr lines: `garden: embedder: down: <reason>` and how many vectors went.
     /// - Unusable (a missing, unreadable or older-format file): the helper is stopped and held
     ///   down like a corrupted one, with the reason in `health`; no vector is dropped. One stderr
     ///   line, `garden: embedder: down: <reason>`.
@@ -466,10 +466,11 @@ impl<C: Clock> Worker<C> {
             Verdict::Corrupted(reason) => {
                 self.passes.checks += 1;
                 let held = supervisor.as_ref().is_some_and(|s| s.is_corrupted());
+                let recorded = self.store.model_check_failed(&reason, now);
                 if let Some(supervisor) = &supervisor {
                     supervisor.corrupt(&reason);
                 }
-                match self.store.model_check_failed(&reason, now) {
+                match recorded {
                     // Checked again while held: nothing was embedded since, so nothing went.
                     Ok(0) if held => {}
                     Ok(dropped) => {
