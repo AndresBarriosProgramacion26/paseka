@@ -2,10 +2,10 @@
 //! Hybrid retrieval over the garden: lexical candidates from the store's FTS5 index and dense
 //! candidates from cosine over the resident matrix or the stored vectors, fused by weighted
 //! reciprocal rank (RRF). Without
-//! an embedder the search is lexical only. Seedbed records have no vectors and enter the fusion
-//! through the lexical ranking alone. Passive pointers (one line per entity, no text) are the
-//! hits of the same ranking that carry enough evidence from at least one source; trivial
-//! prompts get none.
+//! an embedder the search is lexical only. Seedbed records, passages of curated documents among
+//! them, have no vectors and enter the fusion through the lexical ranking alone. Passive
+//! pointers (one line per entity, no text) are the hits of the same ranking that carry enough
+//! evidence from at least one source, passages left out; trivial prompts get none.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -404,11 +404,19 @@ const TRIVIAL: &[&str] = &[
 const TRIVIAL_TAIL: &str =
     "!?.:;,\"'~\u{2018}\u{2019}\u{201c}\u{201d}\u{2014}\u{2013}\u{2026}()[]{}<>*&^%$#@+=`";
 
-/// Whether `text` is too trivial to recall anything for: empty, a slash command, or a bare
-/// greeting or acknowledgement followed only by spaces and punctuation.
+/// Whether `text` is too trivial to recall anything for: empty, a slash command (`/` and a
+/// command word without another `/`, so an absolute path is none), or a bare greeting or
+/// acknowledgement followed only by spaces and punctuation.
 pub fn is_trivial_prompt(text: &str) -> bool {
     let t = text.trim();
-    if t.is_empty() || t.starts_with('/') {
+    let command = t.strip_prefix('/').is_some_and(|rest| {
+        !rest
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .contains('/')
+    });
+    if t.is_empty() || command {
         return true;
     }
     let word = t
@@ -898,9 +906,10 @@ impl Default for PointerGate {
 }
 
 /// Tier (b) of retrieval: up to `gate.n` pointers for `query`, one per entity, in the order of
-/// [`Searcher::search`], each to a fact that holds at the times of `p` or to a seedbed record
-/// with an entity, with enough evidence from one source (see [`PointerGate`]). A trivial
-/// prompt ([`is_trivial_prompt`]) gets none. No LLM; texts are not returned.
+/// [`Searcher::search`], each to a fact that holds at the times of `p` or to an unprocessed
+/// seedbed record with an entity, never a passage, with enough evidence from one source (see
+/// [`PointerGate`]). A trivial prompt ([`is_trivial_prompt`]) gets none. No LLM; texts are not
+/// returned.
 ///
 /// # Errors
 ///
@@ -949,6 +958,9 @@ pub fn pointers(
                 let r = store.seed(*seq)?.ok_or_else(|| {
                     StoreError::Corrupt(format!("index row of a missing record {seq}"))
                 })?;
+                if r.processed_by(p.known_at) {
+                    continue;
+                }
                 let (about, name, resolved) = match (record_entity(store, &r)?, &r.candidate.entity)
                 {
                     (Some(e), _) => (About::Entity(e.id), e.name, Some(e.kind)),
@@ -1063,6 +1075,7 @@ mod tests {
             "",
             "   ",
             "/help",
+            "/model fast",
             "ok",
             "OK!",
             "thanks :)",
@@ -1076,6 +1089,7 @@ mod tests {
         for t in [
             "k8s",
             "note",
+            "/srv/example/data",
             "okay then where is it",
             "thank  you",
             "нет ли у меня паспорта",

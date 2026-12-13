@@ -74,6 +74,7 @@ fn fact(text: &str) -> c7::Fact {
         proof_count: None,
         recheck_before_acting: None,
         unprocessed: None,
+        passage: None,
         disputed: None,
         conflicts_with: None,
         conflict_note: None,

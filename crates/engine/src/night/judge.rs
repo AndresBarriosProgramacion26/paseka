@@ -295,6 +295,7 @@ mod tests {
             proof_count: Some(1),
             recheck_before_acting: None,
             unprocessed: None,
+            passage: None,
             disputed: None,
             conflicts_with: None,
             conflict_note: None,

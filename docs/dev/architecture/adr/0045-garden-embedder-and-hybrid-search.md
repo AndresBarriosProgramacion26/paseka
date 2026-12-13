@@ -122,9 +122,11 @@ The research list of the owner (garden and retrieval items) names two small piec
 reference agent (`ref-agent` in `THIRD_PARTY_NOTICES.md`) to port as they are:
 
 - `is_trivial_prompt` (`agent/memory_provider.py`): ported with its word list and trailing
-  punctuation set. Deviation: Russian acknowledgements and greetings (`да`, `ок`, `спасибо`,
+  punctuation set. Deviations: Russian acknowledgements and greetings (`да`, `ок`, `спасибо`,
   `привет`, `понятно`, ...) are added, because the owner writes Russian and the English list
-  alone would let "спасибо" fetch pointers.
+  alone would let "спасибо" fetch pointers; and a slash command is `/` and a command word
+  without another `/`, because a search for an absolute path such as `/srv/example/data` must
+  reach the passages of curated documents (ADR-0055, amendment of 2026-12-13).
 - `rewrite_memory_query` (`plugins/memory/query_rewrite.py`) asks an auxiliary LLM to turn the
   message into one English question about the user and validates the answer. Tier (b) runs
   without an LLM on every request, so the rewrite itself is not ported; tier (c) receives a

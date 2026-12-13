@@ -413,6 +413,38 @@ pub(crate) fn seed_record(store: &mut Store, c: &c7::ProposeRequest, written_at:
     store.write_seed(c, None, None, written_at).unwrap()
 }
 
+/// The text of [`admin_section`]: a URL, a path and a phone.
+pub(crate) const ADMIN_SECTION: &str = "The admin panel is https://admin.example.org/panel, its \
+    data lives in /srv/example/data and the on-call phone is +1 555 0100.";
+
+/// The fact the night lifts from [`admin_section`], with none of its identifiers.
+pub(crate) const ADMIN_FACT: &str = "Ada runs the admin panel.";
+
+/// Raw material about Ada from `source_ref` whose text is [`ADMIN_SECTION`].
+pub(crate) fn admin_section(source_ref: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        source_ref: source_ref.into(),
+        source_kind: Some(c7::SourceKind::Raw),
+        ..cand("Ada", ADMIN_SECTION)
+    }
+}
+
+/// Processes the record `r` of `c` through `seedbed_done` at `now` into the one fact
+/// [`ADMIN_FACT`] from the `source_ref` of `c`.
+pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, now: i64) {
+    let done = c7::SeedbedDoneRequest {
+        items: vec![c7::SeedbedDoneItem {
+            r#ref: r.into(),
+            candidates: Some(vec![c7::ProposeRequest {
+                source_ref: c.source_ref.clone(),
+                ..cand("Ada", ADMIN_FACT)
+            }]),
+        }],
+    };
+    let items = g.garden_seedbed_done(&done, now).unwrap().items;
+    assert_eq!(items[0].outcomes[0].status, c7::ProposalStatus::Accepted);
+}
+
 /// One entity of a merge as `merge_review` and `merge_undo` name it.
 pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
     c7::MergeParty {

@@ -302,13 +302,13 @@ fn precedence(r: c7::ReconcileRelation) -> u8 {
 
 /// Applies the judge `judge`'s verdicts on one fact at `now` in one unit of work (ADR-0096
 /// section 2), after [`check`]: every contradiction is recorded as an open digest item; only
-/// without one are the supersedes applied by the source-rank rule (one the rule forbids is
-/// recorded as a contradiction); only without either is the first duplicate, by hint rank,
-/// applied, which retracts the new fact in favour of the earlier one and adds a proof to it. A
-/// verdict whose hint or new fact is no longer current is `stale`, and one another verdict took
-/// precedence over `not_applied`. Every verdict is a row of `reconcile_judgement`, the fact
-/// leaves the queue, and the counters move. A fact judged before answers its stored outcomes
-/// and changes nothing.
+/// without one are the supersedes applied, by source rank or, for a later dated `raw` or `owner`
+/// fact, over an open-ended earlier one (one the rule forbids is recorded as a contradiction);
+/// only without either is the first duplicate, by hint rank, applied, which retracts the new
+/// fact in favour of the earlier one and adds a proof to it. A verdict whose hint or new fact is
+/// no longer current is `stale`, and one another verdict took precedence over `not_applied`.
+/// Every verdict is a row of `reconcile_judgement`, the fact leaves the queue, and the counters
+/// move. A fact judged before answers its stored outcomes and changes nothing.
 ///
 /// # Errors
 ///

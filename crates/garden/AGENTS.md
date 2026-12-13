@@ -66,9 +66,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to
   processed), expiry and sensitivity; its expiry is `TtlTable::expiry` of the edge's
-  `ttl_kind`. A record never gets a vector. While a record waits, its index row follows its
-  resolved entity's name, aliases and merge, as the facts' rows do; a processed record keeps
-  its names.
+  `ttl_kind`. After its processing a record whose `source_ref` names a curated document
+  (`store::document_record`, the one place of that rule) stays in `Store::lexical` as a
+  passage at any valid time. A record never gets a vector. While a record waits, and while it
+  is a passage, its index row follows its resolved entity's name, aliases and merge, as the
+  facts' rows do; any other processed record keeps its names.
 - With `[garden.owner]` set, `serve::open` keeps the owner's entity (`Store::keep_owner`): id
   `store::OWNER`, kind person, the configured name and every alias it was ever given, written
   by `Store::upsert_entity_unresolved`. `Edge::name` checks it first: a candidate naming the
@@ -253,8 +255,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `garden.api.pointer_min_lexical` (ADR-0045 section 3, ADR-0047 section 4).
 - Hits and pointers of `search` are `store::Indexed`: a record enters RRF through the lexical
   ranking alone and passes the same `PointerGate`. `api` answers a record as a C7 `Fact` or
-  `Pointer` with `fact_id` its ref and `unprocessed`, never with `pinned`, `proof_count` or
-  `recheck_before_acting`; a record pointer is about its resolved entity as it stands after a
+  `Pointer` with `fact_id` its ref and `unprocessed`, a passage (`SeedRecord::processed_by` the
+  request's time) as a `Fact` with `passage` and as no pointer, never with `pinned`,
+  `proof_count` or `recheck_before_acting`; a record pointer is about its resolved entity as it stands after a
   merge, else its name as written, trimmed and keyed after `edge::normalise`, and a record with
   neither gets none (ADR-0055 section 3). `search::pointers` resolves the entity, name and kind
   of every pointer, for facts and records alike; `api` only formats them.
