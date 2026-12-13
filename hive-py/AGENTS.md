@@ -38,7 +38,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -61,7 +61,8 @@ a non-negative interval, 0 for off, and a text naming no placeholder but `{minut
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
 of the systemd launcher quiet that long gets one `head_quiet` event, and one still quiet that long after it is stopped
 as crashed (`hive/RESULTS_AND_GATES.md`). `[timeouts]` stops no head: it is the expected length of a head run of each
-step, which `hive.py observe` reads for its `stuck` anomaly and a watch lease must exceed. `HIVE_DB` overrides `db`.
+step, which `hive.py observe` reads for its `stuck` anomaly and a watch lease must exceed. `[head_isolation]` (`enabled`,
+default true) is optional and checked at load (Head isolation, below). `HIVE_DB` overrides `db`.
 The live config and texts are the deployment's and are never in the tree; `config.example.toml` lists every key.
 
 ## Via: a card's own access path of its heads (ADR-0157)
@@ -84,6 +85,23 @@ newest urgent-lane run and its card is requeued first. A `turn` card's run (`reg
 owner turn) is the one external run in that count; the dispatcher reaches it only through the `engine` client.
 `Dispatcher.spawn` puts a systemd head into `hive-heads.slice`, an urgent one into `hive-urgent.slice` with
 `CPUWeight=1000` and the best-effort IO class; no `IOWeight`. A config naming a key of `store.REMOVED_KEYS` is refused.
+
+## Head isolation
+
+While `[head_isolation] enabled` is true (the default), every head of a card that is not `privileged` starts through
+the exec shim `hive/isolate.py`: `Dispatcher.head_isolation` puts the workspaces root and the card's directory into
+the job's `isolation`, and the runner runs `python3 -I isolate.py --root ROOT --own DIR --workdir CWD -- ARGV`. The
+shim sets no_new_privs, restricts itself with a Landlock ruleset that handles only `LANDLOCK_ACCESS_FS_READ_DIR`
+and execs the head. Listing is granted beneath each directory present at start at every level from `/` down to the
+root, except the root and its ancestors, and beneath the card's directory and the head's cwd; reading and writing
+files stay unrestricted. A failed setup exits 126 before the head runs. Both launchers and both vendors go through
+it, a script never does, and the head's prompt ends with `heads.NO_ROOT_NOTE`. With isolation on, `hive.py tick`
+and `daemon` first probe Landlock (`isolate.probe`, ABI 1 or later) and, without it, exit 1 before any claim with
+one line naming the kernel or LSM cause and the key. A `privileged` card (`create --privileged`, set only by the
+secretary or `owner_actor`, not on an epic, script, reminder or external executor; its series' runs inherit it)
+runs its heads with neither, and the runner journals one `privileged_head` event with the run at each head start.
+No hive code lists the workspaces root inside a head; the read views of other cards (`hive_inspect`, `hive_file`)
+run in `paseka-hive-mcp`, outside every head. The owner's side is `docs/install.md` (Head isolation).
 
 ## Snapshots (ADR-0086)
 

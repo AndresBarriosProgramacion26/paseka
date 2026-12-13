@@ -21,6 +21,9 @@ TAG_ENV = 'HIVE_TAG'
 TAG_REFUSAL_EXIT = 77
 TAG_REFUSAL_LINE = re.compile(r'^tag refused: ([a-z][a-z0-9_]*): (.*)$', re.MULTILINE)
 TAG_REFUSED = 'tag_refused'
+# The brief's line of an isolated head (hive/isolate.py: no_new_privs, so sudo and setuid programs fail).
+NO_ROOT_NOTE = ('This card runs without privilege escalation: sudo fails. If a command needs root, do not retry it or '
+                'work around it: report a blocker that names that command.')
 
 
 # ── choice ────────────────────────────────────────────────────────────────

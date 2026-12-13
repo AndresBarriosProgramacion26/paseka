@@ -380,6 +380,7 @@ input.item-copy-field { width: 16em; min-height: 34px; font-size: 14px; }
 .bcard-reason { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .bcard-time { margin-top: 2px; }
 .bcard-meta { margin-top: 2px; font-size: 12px; }
+.bcard-label { margin-top: 2px; font-size: 12px; font-weight: 600; color: var(--attn); }
 .bcol-working .bcard { border-left: 3px solid var(--on); }
 .bcol-waiting .bcard { border-left: 3px solid var(--attn); }
 .bcol-check .bcard { border-left: 3px solid var(--text); }

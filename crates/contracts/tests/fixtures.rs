@@ -160,6 +160,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveCooldownClearInput>("c2/valid/HiveCooldownClearInput.vendor.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.accept_review.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.basic.json");
+    roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.privileged.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.recheck.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.reminder.json");
     roundtrip::<c::HiveCreateInput>("c2/valid/HiveCreateInput.reminder_text.json");

@@ -9,7 +9,7 @@
                  [--every DURATION | --cron EXPR [--tz IANA] [--misfire skip|latest] [--start-window HH:MM-HH:MM]]
                  [--max-runs N] [--until TIMESTAMP] [--overlap skip|queue]
                  [--script PATH [--script-timeout SECONDS]] [--deliver owner-inbox|local] [--tag TAG]
-                 [--reminder TEXT] [--urgent] [--via NAME] [--wait SECONDS] [--json]
+                 [--reminder TEXT] [--urgent] [--via NAME] [--privileged] [--wait SECONDS] [--json]
   hive.py list [--state S ...] [--class C] [--parent EPIC] [--followup-of CARD] [--creator ACTOR]
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
   hive.py board [--json] [--archive [--limit N]]   columns in progress, waiting (with a badge) and done;
@@ -75,7 +75,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hive import api, store, dispatcher, heads, liveness, delivery, inspect, reminder, watchdog  # noqa: E402
+from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
 
@@ -298,6 +298,8 @@ def main(argv=None):
     c.add_argument('--tag', help='the user tag qb binds to a login: ^[a-z][a-z0-9_-]{0,63}$')
     c.add_argument('--via', help="the card's own access path of its heads, a [via.<name>] of the config (for example a "
                    'paid API key through the gateway): its heads run only on that path, never on the plain vendor')
+    c.add_argument('--privileged', action='store_true',
+                   help='its heads run without head isolation and may sudo; only the owner or the secretary sets it')
     c.add_argument('--reminder', help='a reminder: this text, verbatim, is due at --not-before or each period; '
                    'no head runs and the acceptance is optional')
     c.add_argument('--wait', type=float, default=0, help='block up to N seconds for done/blocked')
@@ -489,7 +491,8 @@ def main(argv=None):
                                       every=a.every, max_runs=a.max_runs, until=a.until, overlap=a.overlap,
                                       cron=a.cron, tz=a.tz, misfire=a.misfire, start_window=a.start_window, script=a.script,
                                       script_timeout=a.script_timeout, deliver=a.deliver, gate_timeout=a.gate_timeout,
-                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent, via=a.via)
+                                      tag=a.tag, reminder=a.reminder, urgent=a.urgent, via=a.via,
+                                      privileged=a.privileged)
         except api.CardError as e:
             print(f'hive: card rejected: {e}', file=sys.stderr)
             return 2
@@ -857,6 +860,14 @@ def main(argv=None):
         for skipped in summary['skipped']:
             print(f'hive: watchdog: skipped: {skipped}', file=sys.stderr)
         return 1 if summary['errors'] else 0
+
+    if a.cmd in ('tick', 'daemon') and cfg['head_isolation']['enabled']:
+        try:
+            isolate.probe()
+        except isolate.Unavailable as e:
+            print(f'hive: head isolation needs Landlock: {e}; heads start only with it, or set [head_isolation] '
+                  f'enabled = false in the config', file=sys.stderr)
+            return 1
 
     if a.cmd == 'tick':
         print(json.dumps(dispatcher.Dispatcher(cfg, conn).tick(), ensure_ascii=False))

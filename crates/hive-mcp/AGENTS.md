@@ -31,6 +31,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `hive_health`'s text names the slots and the urgent lane's headroom above them.
 - `hive_create`'s `via` goes as `--via=NAME` (ADR-0157), refused here off C2's pattern and on a reminder; the hive
   refuses a name its config does not define.
+- `hive_create`'s `privileged: true` goes as `--privileged` (ADR-0182), refused here on a reminder; the hive refuses
+  it from a creator other than the owner or the secretary, so this server's actor decides.
 - `hive_register_turn` passes every field as one `--flag=value` word and the server's actor as
   `--created-by`; its `turn_id` is a C6 `TurnId`. It names no executor: the hive puts a `turn` card on
   its `engine` executor itself. `hive_accept_review`'s card and criteria go after `--`, as do `hive_ask`'s card and

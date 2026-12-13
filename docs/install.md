@@ -452,3 +452,23 @@ runs another release, or `paseka-hive-mcp.service` a binary no longer installed,
 line names the unit, its release, the current one and the `systemctl --user restart` to run. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.
+
+### Head isolation
+
+Every head of the hive runs isolated while `enabled` under `[head_isolation]` of `hive.toml` is true, the
+default. It runs with no_new_privs, so it cannot `sudo` or gain root through any setuid program; a head that
+needs root reports the command as a blocker. It also runs under a Landlock ruleset that refuses listing the
+cards directory (`workspaces` of `hive.toml`): a head lists its own card's directory and the directories
+outside the cards directory, and reads another card's file only by its exact path. The ruleset is made when
+the head starts, so a head cannot list the directories above the cards directory (such as
+`~/.local/state/paseka/hive`), nor a directory created beside one of them after its start.
+
+A card whose heads need root is made privileged when it is created: `paseka-hive create --privileged ...`
+by the owner, or `privileged: true` in the secretary's `hive_create`. Its heads run without isolation, the
+board labels the card, and each start of its head is a `privileged_head` event of the card. Nothing else
+gives a head `sudo`.
+
+`paseka-hive tick` and `daemon`, so `paseka-hive.service`, refuse to start with one line naming the cause
+when the kernel has no Landlock or does not enable it. Landlock needs Linux 5.13 or later with `landlock`
+among the security modules of `/sys/kernel/security/lsm`, as on Ubuntu 24.04. Enable it, or set
+`enabled = false` to run every head without isolation.

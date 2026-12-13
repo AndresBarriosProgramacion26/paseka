@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.12.0
+- `HiveCreateInput` gains the optional boolean `privileged` (additive, ADR-0182), default false:
+  `hive.py create --privileged`, a card whose heads run without the hive's head isolation and so
+  may `sudo`. Only the owner or the secretary may set it, and only at create. No existing field
+  changes meaning.
+
 ## C12 1.1.0
 - A view gains sub-tabs and the component `cards` (additive, ADR-0130 section 13). `View` gains
   the optional `tabs`, 2 to 6 `ViewTab`s of `id` and `title`; `Component` gains the optional
