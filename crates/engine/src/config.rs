@@ -1262,6 +1262,7 @@ impl Config {
             (None, Some(Value::Bool(value))) => return *value,
             (None, Some(Value::String(value))) => value.clone(),
             (None, Some(Value::Integer(value))) => value.to_string(),
+            (None, Some(Value::Strings(_))) => return false,
             (None, None) => return default,
         };
         ["1", "true", "yes", "on"].contains(&text.to_lowercase().as_str())

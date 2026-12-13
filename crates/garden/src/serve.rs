@@ -71,6 +71,17 @@ pub struct Settings {
     pub embedder: Option<EmbedderSettings>,
     /// `garden.core_file` with its budget; `None` renders no core profile.
     pub core: Option<CoreSettings>,
+    /// `[garden.owner]`; `None` keeps no owner entity.
+    pub owner: Option<OwnerSettings>,
+}
+
+/// The `garden.owner` keys: the owner's entity [`Store::keep_owner`] writes at [`open`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerSettings {
+    /// `garden.owner.name`, not blank.
+    pub name: String,
+    /// `garden.owner.aliases`, each not blank; empty when unset.
+    pub aliases: Vec<String>,
 }
 
 /// The core profile's keys when `garden.core_file` is set.
@@ -188,6 +199,7 @@ impl Settings {
             reranker: reranker(&config)?,
             embedder: embedder(&config)?,
             core: core(&config)?,
+            owner: owner(&config)?,
         })
     }
 }
@@ -342,7 +354,7 @@ fn number(entry: &Entry, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
     match &entry.value {
         config::Value::Integer(n) => i32::try_from(*n).ok().map(f64::from),
         config::Value::String(s) => decimal(s),
-        config::Value::Bool(_) => None,
+        config::Value::Bool(_) | config::Value::Strings(_) => None,
     }
     .filter(|x| range.contains(x))
 }
@@ -420,6 +432,37 @@ fn reranker(config: &Config) -> Result<rerank::Choice, String> {
     }
 }
 
+/// The `garden.owner` keys when the table `[garden.owner]` is set: `name` required and, like
+/// each alias, not blank.
+fn owner(config: &Config) -> Result<Option<OwnerSettings>, String> {
+    if !config.sections.iter().any(|s| s.name == "garden.owner") {
+        return Ok(None);
+    }
+    let Some((entry, name)) = string(config, "garden.owner.name")? else {
+        return Err(format!(
+            "config {}: garden.owner.name is missing, [garden.owner] is set",
+            config.path.display()
+        ));
+    };
+    if name.trim().is_empty() {
+        return Err(refuse(config, entry, "is blank"));
+    }
+    let aliases = match config.get("garden.owner.aliases") {
+        None => Vec::new(),
+        Some(entry) => match &entry.value {
+            config::Value::Strings(list) if list.iter().any(|a| a.trim().is_empty()) => {
+                return Err(refuse(config, entry, "holds a blank alias"));
+            }
+            config::Value::Strings(list) => list.clone(),
+            _ => return Err(refuse(config, entry, "must be an array of strings")),
+        },
+    };
+    Ok(Some(OwnerSettings {
+        name: name.to_owned(),
+        aliases,
+    }))
+}
+
 /// `garden.core_file` with `garden.core_char_limit`, a count above 0, when the file is set.
 fn core(config: &Config) -> Result<Option<CoreSettings>, String> {
     let char_limit = match config.get("garden.core_char_limit") {
@@ -489,8 +532,9 @@ fn decimal(text: &str) -> Option<f64> {
 }
 
 /// The garden of `settings`: the store created owner-only, migrated, with `settings.domains`
-/// seeded, the TTL table and API tunables of `settings`, and the hybrid retriever over `helper`
-/// (lexical only without one) behind the reranker of `settings`.
+/// seeded, the owner's entity of `settings.owner` kept, the TTL table and API tunables of
+/// `settings`, and the hybrid retriever over `helper` (lexical only without one) behind the
+/// reranker of `settings`.
 ///
 /// # Errors
 /// [`OpenError`].
@@ -500,6 +544,11 @@ pub fn open(settings: &Settings, helper: Option<Arc<Supervisor>>) -> Result<Gard
     store
         .seed_domains(&settings.domains)
         .map_err(ApiError::Store)?;
+    if let Some(owner) = &settings.owner {
+        store
+            .keep_owner(&owner.name, &owner.aliases)
+            .map_err(ApiError::Store)?;
+    }
     store.set_ttl_table(settings.ttl.clone());
     let reranker = settings.reranker.reranker();
     let retriever = match helper {

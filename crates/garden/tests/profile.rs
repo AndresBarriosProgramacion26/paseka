@@ -66,6 +66,7 @@ impl Scratch {
             reranker: rerank::Choice::None,
             embedder: None,
             core: None,
+            owner: None,
         }
     }
 

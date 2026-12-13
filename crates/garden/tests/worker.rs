@@ -443,6 +443,7 @@ fn a_fact_a_request_writes_wakes_the_worker_and_an_earlier_expiry_moves_its_dead
             reranker: rerank::Choice::None,
             embedder: None,
             core: None,
+            owner: None,
         },
         None,
     )
@@ -516,6 +517,7 @@ fn a_request_reads_its_time_from_the_daemon_clock() {
             reranker: rerank::Choice::None,
             embedder: None,
             core: None,
+            owner: None,
         },
         None,
     )
@@ -613,6 +615,7 @@ fn settings(scratch: &Scratch) -> Settings {
         reranker: rerank::Choice::None,
         embedder: None,
         core: None,
+        owner: None,
     }
 }
 

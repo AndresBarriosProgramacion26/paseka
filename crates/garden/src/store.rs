@@ -655,7 +655,11 @@ fn invalid<T>(msg: impl Into<String>) -> Result<T, StoreError> {
 pub struct Store {
     conn: Connection,
     ttl: TtlTable,
+    owner: bool,
 }
+
+/// The fixed id of the owner's entity, which [`Store::keep_owner`] writes.
+pub const OWNER: &str = "owner";
 
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -942,6 +946,7 @@ impl Store {
         Ok(Self {
             conn,
             ttl: TtlTable::default(),
+            owner: false,
         })
     }
 
@@ -991,6 +996,49 @@ impl Store {
     /// Replaces the TTL table (a config override).
     pub fn set_ttl_table(&mut self, t: TtlTable) {
         self.ttl = t;
+    }
+
+    /// Writes the owner's entity: id [`OWNER`], kind person, `name`, its stored domain and every
+    /// alias it had with `aliases` added, by the write that resolves no names. Afterwards
+    /// [`Store::owner`] answers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::upsert_entity_unresolved`]: an empty name, or an [`OWNER`] merged away.
+    pub fn keep_owner(&mut self, name: &str, aliases: &[String]) -> Result<(), StoreError> {
+        let id = EntityId(OWNER.to_owned());
+        let stored = self.entity(&id)?;
+        let domain = stored.as_ref().and_then(|e| e.domain.clone());
+        let mut kept = stored.map_or_else(Vec::new, |e| e.aliases);
+        for alias in aliases {
+            if !kept.iter().any(|k| norm(k) == norm(alias)) {
+                kept.push(alias.clone());
+            }
+        }
+        self.upsert_entity_unresolved(&Entity {
+            id,
+            kind: EntityKind::Person,
+            name: name.to_owned(),
+            aliases: kept,
+            domain,
+            attrs: Attrs::None,
+        })?;
+        self.owner = true;
+        Ok(())
+    }
+
+    /// The owner's entity once [`Store::keep_owner`] wrote it, as its survivor; else `None`.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, or [`StoreError::NotFound`] when the kept owner's entity is gone.
+    pub fn owner(&self) -> Result<Option<Entity>, StoreError> {
+        if !self.owner {
+            return Ok(None);
+        }
+        self.survivor(&EntityId(OWNER.to_owned()))?
+            .map(Some)
+            .ok_or_else(|| StoreError::NotFound(format!("entity {OWNER}")))
     }
 
     /// Inserts or replaces a domain; its parent must already exist and must not descend from it.
