@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use crate::config::{self, Setting};
 use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
-    self, CallError, Candidate, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM,
+    self, About, CallError, Candidate, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model, Reply,
+    SEED_SYSTEM,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
 use crate::night::render::{self, Part};
@@ -146,6 +147,10 @@ pub struct Totals {
     pub duplicate: u64,
     /// Calls whose answer was malformed twice, or did not fit the model.
     pub malformed: u64,
+    /// Candidates about the assistant's own operation, dropped before the garden.
+    pub screened_assistant: u64,
+    /// Candidates about a person outside the owner's life, dropped before the garden.
+    pub screened_outsider: u64,
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
     /// Seedbed batches split in two after their answer hit `max_tokens`.
@@ -216,6 +221,21 @@ impl Totals {
         }
     }
 
+    /// The request of `proposal`, or `None` with the reason counted when the screen dropped it.
+    fn screen(&mut self, proposal: Result<ProposeRequest, Screened>) -> Option<ProposeRequest> {
+        match proposal {
+            Ok(request) => Some(request),
+            Err(Screened::Assistant) => {
+                self.screened_assistant += 1;
+                None
+            }
+            Err(Screened::Outsider) => {
+                self.screened_outsider += 1;
+                None
+            }
+        }
+    }
+
     /// The one-line summary on stderr.
     #[must_use]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
@@ -255,6 +275,8 @@ impl Totals {
             "refused": self.refused,
             "duplicate": self.duplicate,
             "malformed": self.malformed,
+            "screened_assistant": self.screened_assistant,
+            "screened_outsider": self.screened_outsider,
             "left": self.left,
             "split": self.split,
             "forget_rows": self.forget_rows,
@@ -740,7 +762,7 @@ impl Night<'_> {
                 candidates: Some(
                     candidates
                         .iter()
-                        .map(|c| seed_proposal(record, c))
+                        .filter_map(|c| self.totals.screen(seed_proposal(record, c)))
                         .collect(),
                 ),
             })
@@ -1328,7 +1350,10 @@ impl Night<'_> {
             let Some(message) = candidate.message.and_then(|n| part.messages.get(n - 1)) else {
                 continue;
             };
-            let request = history_proposal(candidate, &message.id, message.at);
+            let proposal = history_proposal(candidate, &message.id, message.at);
+            let Some(request) = self.totals.screen(proposal) else {
+                continue;
+            };
             let answer = garden.propose(&request).map_err(|e| daemon(&e))?;
             if answer.status == ProposalStatus::Seeded {
                 if !seeded.contains(&answer.proposal_id) {
@@ -1477,56 +1502,78 @@ fn fact_text(fact: &str) -> String {
     }
 }
 
-/// The proposal of `candidate` from seedbed record `record`: the record's evidence, source kind,
-/// observation time and privacy, the model's typing. A record from a dated section
-/// ([`extract::section_date`]) was observed on that date at the latest, and a fact the model
-/// gave no start starts on it, not on the date the file was saved.
-#[must_use]
-pub fn seed_proposal(record: &SeedRecord, candidate: &Candidate) -> ProposeRequest {
-    let own = &record.candidate;
-    let section = extract::section_date(&own.source_ref);
-    let observed_at = match (own.observed_at, section) {
-        (Some(at), Some(section)) => Some(at.min(section)),
-        (at, section) => at.or(section),
-    };
-    ProposeRequest {
-        fact: fact_text(&candidate.fact),
-        entity: Some(candidate.entity.clone()),
-        source_ref: own.source_ref.clone(),
-        valid_from: candidate.valid_from.or(section),
-        kind: Some(candidate.kind),
-        domain: None,
-        attribute: candidate.attribute.clone(),
-        valid_to: candidate.valid_to,
-        source_kind: own.source_kind,
-        observed_at,
-        confidence: candidate.confidence,
-        ttl_kind: candidate.ttl_kind,
-        secret_ref: None,
-        private: own.private,
-        pin: None,
-    }
+/// Why the screen drops a candidate before the garden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screened {
+    /// The fact is about the assistant's own operation.
+    Assistant,
+    /// The fact is about a person outside the owner's life.
+    Outsider,
 }
 
-/// The proposal of `candidate` from the archive item `id` written at `at`: raw material with
-/// the item as its evidence (ADR-0055 section 6).
-#[must_use]
-pub fn history_proposal(candidate: &Candidate, id: &str, at: Option<f64>) -> ProposeRequest {
-    ProposeRequest {
+/// The proposal of `candidate` with `source_ref` as its evidence and the model's typing; the
+/// screen of both stages: a fact about the assistant or an outsider never reaches the garden.
+fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest, Screened> {
+    match candidate.about {
+        About::Assistant => return Err(Screened::Assistant),
+        About::Outsider => return Err(Screened::Outsider),
+        About::Owner | About::Person | About::World => {}
+    }
+    Ok(ProposeRequest {
         fact: fact_text(&candidate.fact),
         entity: Some(candidate.entity.clone()),
-        source_ref: format!("archive:{id}"),
+        source_ref,
         valid_from: candidate.valid_from,
         kind: Some(candidate.kind),
         domain: None,
         attribute: candidate.attribute.clone(),
         valid_to: candidate.valid_to,
-        source_kind: Some(SourceKind::Raw),
-        observed_at: at,
+        source_kind: None,
+        observed_at: None,
         confidence: candidate.confidence,
         ttl_kind: candidate.ttl_kind,
         secret_ref: None,
         private: None,
         pin: None,
-    }
+    })
+}
+
+/// The proposal of `candidate` from seedbed record `record`: the record's evidence, source kind,
+/// observation time and privacy, the model's typing. A record from a dated section
+/// ([`extract::section_date`]) was observed on that date at the latest, and a fact the model
+/// gave no start starts on it, not on the date the file was saved.
+///
+/// # Errors
+/// [`Screened`] when the screen drops the candidate.
+pub fn seed_proposal(
+    record: &SeedRecord,
+    candidate: &Candidate,
+) -> Result<ProposeRequest, Screened> {
+    let own = &record.candidate;
+    let section = extract::section_date(&own.source_ref);
+    let mut request = proposal(candidate, own.source_ref.clone())?;
+    request.valid_from = candidate.valid_from.or(section);
+    request.source_kind = own.source_kind;
+    request.observed_at = match (own.observed_at, section) {
+        (Some(at), Some(section)) => Some(at.min(section)),
+        (at, section) => at.or(section),
+    };
+    request.private = own.private;
+    Ok(request)
+}
+
+/// The proposal of `candidate` from the archive item `id` written at `at`: raw material with
+/// the item as its evidence (ADR-0055 section 6).
+///
+/// # Errors
+/// [`Screened`] when the screen drops the candidate.
+pub fn history_proposal(
+    candidate: &Candidate,
+    id: &str,
+    at: Option<f64>,
+) -> Result<ProposeRequest, Screened> {
+    let mut request = proposal(candidate, format!("archive:{id}"))?;
+    request.source_kind = Some(SourceKind::Raw);
+    request.observed_at = at;
+    Ok(request)
 }

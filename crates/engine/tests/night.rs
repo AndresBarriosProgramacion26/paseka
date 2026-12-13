@@ -1,6 +1,7 @@
 //! The night gardener (ADR-0078) through `night::run` on a scripted gateway, a fake C7 garden
 //! that keeps a seedbed and a forget queue in memory, and a fake C10 archive of synthetic
-//! history: the seedbed into `seedbed_done`, a malformed answer leaving its batch, a batch whose
+//! history: the seedbed into `seedbed_done`, a malformed answer leaving its batch, the screen
+//! dropping candidates about the assistant or an outsider in stages a and c, a batch whose
 //! answer hits `max_tokens` split in halves down to one record, the forget
 //! queue cleared, three sessions into candidates and forest records with a rerun sending nothing
 //! and a rerun of a session replacing its record, a failed session not stopping the walk and
@@ -28,7 +29,7 @@ use fake_gateway::{
     usage_of,
 };
 use paseka_engine::gateway::Client;
-use paseka_engine::night::extract::Gateway;
+use paseka_engine::night::extract::{self, About, Gateway};
 use paseka_engine::night::spend::Prices;
 use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Pass, PassTotals, Settings, Stage, Stop};
 use paseka_engine::wire::c4g::StopReason;
@@ -387,7 +388,7 @@ fn history_answer(n: u32) -> String {
     json!({"summary": format!("Session {n}: Ada's town."),
         "candidates": [{"entity": "Ada Example", "kind": "person",
             "fact": format!("Ada Example lives in Town {n}."), "message": 1,
-            "attribute": "home_city", "confidence": 0.9}]})
+            "attribute": "home_city", "confidence": 0.9, "about": "person"}]})
     .to_string()
 }
 
@@ -522,9 +523,9 @@ fn seedbed_records_go_through_the_model_to_seedbed_done_with_their_evidence() {
     let answer = json!({"records": [
         {"ref": "seed:1", "candidates": [{"entity": "Ada Example", "kind": "person",
             "fact": "Ada Example lives at 9 Sample Road.", "attribute": "address",
-            "confidence": 0.9}]},
+            "confidence": 0.9, "about": "person"}]},
         {"ref": "seed:2", "candidates": [{"entity": "Cafe Moss", "kind": "place",
-            "fact": "Cafe Moss closes at 18:00.", "confidence": 0.3}]},
+            "fact": "Cafe Moss closes at 18:00.", "confidence": 0.3, "about": "world"}]},
         {"ref": "seed:3", "candidates": []}]})
     .to_string();
     let rig = Rig::new(vec![turn(&answer, 2_000, 300)], Vec::new());
@@ -602,7 +603,7 @@ fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule()
     let answer = json!({"records": [
         {"ref": "seed:1", "candidates": [{"entity": "Bellingcat", "kind": "event",
             "fact": "Bellingcat offers an AI Engineer contract of 20 or 40 h/week.",
-            "confidence": 0.7}]}]})
+            "confidence": 0.7, "about": "world"}]}]})
     .to_string();
     let rig = Rig::new(vec![turn(&answer, 500, 100)], Vec::new());
     rig.state.lock().unwrap().seeds.push(Seed {
@@ -635,12 +636,13 @@ fn a_record_of_a_dated_log_section_keeps_its_section_date_and_the_subject_rule()
     assert_eq!(done.observed_at, Some(section));
 }
 
-#[test]
-fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night() {
+/// Stage a on one record whose first two answers are `first` and `second`, both malformed: the
+/// batch is asked once more, then waits, and the next night's valid answer takes it.
+fn a_malformed_pair_leaves_its_batch_for_the_next_night(first: &str, second: &str) {
     let rig = Rig::new(
         vec![
-            turn("not json", 100, 10),
-            turn("{\"records\": []}", 100, 10),
+            turn(first, 100, 10),
+            turn(second, 100, 10),
             turn(
                 &json!({"records": [{"ref": "seed:1", "candidates": []}]}).to_string(),
                 100,
@@ -660,6 +662,158 @@ fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night
     assert_eq!(rig.turns(), 3);
     assert_eq!((totals.malformed, totals.taken), (0, 1));
     assert!(rig.state.lock().unwrap().seeds[0].done.is_some());
+}
+
+#[test]
+fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night() {
+    a_malformed_pair_leaves_its_batch_for_the_next_night("not json", "{\"records\": []}");
+}
+
+#[test]
+fn a_candidate_without_about_or_with_an_unknown_about_is_malformed() {
+    let answer = |about: Option<&str>| {
+        let mut candidate = json!({"entity": "Ada Example", "kind": "person",
+            "fact": "Ada Example likes tea.", "confidence": 0.9});
+        if let Some(about) = about {
+            candidate["about"] = about.into();
+        }
+        json!({"records": [{"ref": "seed:1", "candidates": [candidate]}]}).to_string()
+    };
+    a_malformed_pair_leaves_its_batch_for_the_next_night(&answer(None), &answer(Some("colleague")));
+}
+
+/// The rows of `stage` (`seedbed` or `history`) of the synthetic screen fixture: the text a
+/// candidate comes from and the candidate the model gives for it, with `about` `owner`, `person`,
+/// `world`, `assistant` and `outsider` in this order.
+fn about_screen(stage: &str) -> Vec<(String, Value)> {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/night/about-screen.json")).unwrap();
+    fixture[stage]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["text"].as_str().unwrap().to_owned(),
+                row["candidate"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The example answer of the system prompt of the first turn `gateway` received, the text after
+/// its last `using no other keys:` line, once the prompt is checked to define `about`.
+fn about_example(gateway: &FakeGateway) -> String {
+    let turn: Value = serde_json::from_slice(&gateway.requests()[0].body).unwrap();
+    let system = turn["system"].as_str().unwrap();
+    assert!(system.contains("about: one of owner, person, world, assistant, outsider"));
+    assert!(system.contains("outsider for a person or family the owner only discussed"));
+    assert!(system.contains("relatives, age or plans is written on that person's entity"));
+    assert!(system.contains("never on the owner's entity"));
+    system
+        .rsplit_once("using no other keys:\n")
+        .unwrap()
+        .1
+        .to_owned()
+}
+
+/// The screen's two counts in `totals` and in the report's `total` line at `path`.
+fn assert_screened(totals: &night::Totals, path: Option<&PathBuf>) {
+    assert_eq!(
+        (totals.screened_assistant, totals.screened_outsider),
+        (1, 1)
+    );
+    let lines = report(path.unwrap());
+    let total = lines.last().unwrap();
+    assert_eq!(total["type"], "total");
+    assert_eq!(total["screened_assistant"], 1);
+    assert_eq!(total["screened_outsider"], 1);
+}
+
+#[test]
+fn stage_a_drops_candidates_about_the_assistant_or_an_outsider_before_the_garden() {
+    let rows = about_screen("seedbed");
+    let records: Vec<Value> = rows
+        .iter()
+        .zip(1u32..)
+        .map(|((_, c), n)| json!({"ref": format!("seed:{n}"), "candidates": [c]}))
+        .collect();
+    let answer = json!({ "records": records }).to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], Vec::new());
+    for ((text, _), n) in rows.iter().zip(1u32..) {
+        seed(&rig.state, text, &format!("c8:{n}"));
+    }
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let example = about_example(&rig.gateway);
+    let example = extract::parse_seed(&example, &["seed:1".to_owned()]).unwrap();
+    assert_eq!(example[0][0].about, About::Person);
+    let state = rig.state.lock().unwrap();
+    let done: Vec<Vec<&str>> = state
+        .seeds
+        .iter()
+        .map(|s| {
+            s.done
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|c| c.fact.as_str())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        done,
+        vec![
+            vec!["The owner runs every Sunday morning."],
+            vec!["Ada Example lives in Sample Town."],
+            vec!["Cafe Moss serves oat milk."],
+            vec![],
+            vec![],
+        ]
+    );
+    assert_eq!((totals.taken, totals.proposed), (5, 3));
+    assert_screened(&totals, path.as_ref());
+}
+
+#[test]
+fn stage_c_drops_candidates_about_the_assistant_or_an_outsider_before_propose() {
+    let rows = about_screen("history");
+    let mut entries = vec![entry(1, "s-1", "system", 0.0, "session row")];
+    let mut candidates = Vec::new();
+    for ((text, candidate), m) in rows.iter().zip(1u32..) {
+        let at = f64::from(1_700_000_000 + m);
+        entries.push(entry(
+            u64::from(m) + 1,
+            &format!("s-1/m-{m}"),
+            "user",
+            at,
+            text,
+        ));
+        let mut candidate = candidate.clone();
+        candidate["message"] = m.into();
+        candidates.push(candidate);
+    }
+    let answer = json!({"summary": "The owner spoke of trains, a colleague's dog and a library.",
+        "candidates": candidates})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let example = about_example(&rig.gateway);
+    let example = extract::parse_history(&example, 3).unwrap();
+    assert_eq!(example.candidates[0].about, About::Person);
+    let state = rig.state.lock().unwrap();
+    let proposed: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(
+        proposed,
+        [
+            "The owner prefers window seats on trains.",
+            "Tobin Marsh has a dog called Biscuit.",
+            "The Linden Town library opens at 9:00.",
+        ]
+    );
+    assert_eq!((totals.sessions, totals.proposed), (1, 3));
+    assert_screened(&totals, path.as_ref());
 }
 
 /// The seedbed refs of a turn request's prompt, in order.
@@ -687,7 +841,7 @@ fn overflow_model(gateway: &FakeGateway, input: u64, fits: fn(&[String]) -> bool
                     .map(|r| {
                         json!({"ref": r, "candidates": [{"entity": "Ada Example",
                             "kind": "person", "fact": format!("Ada Example noted {r}."),
-                            "confidence": 0.9}]})
+                            "confidence": 0.9, "about": "person"}]})
                     })
                     .collect();
                 vec![
