@@ -86,11 +86,15 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   - **contradiction**: an `edge_proposal` row `queued` / `contradiction` with `fact_id` the new
     fact, `conflicts_with` the hint and the judge's reason as `note`. It is **recorded, not
     pushed** (section 4).
-  - **supersedes**: the rank rule of ADR-0046 section 2 decides, in the order `judge::supersedes`
-    applies: the higher source rank wins, then the later `valid_from`, then the later
-    `recorded_at`, and a full tie goes to the new fact. When the new fact wins, the hint is
-    retracted in favour of it and stays believed outside its valid interval, as `resolve accept`
-    does; otherwise the verdict is applied as a contradiction.
+  - **supersedes**: `judge::supersedes` decides. The new fact wins by the rank rule of ADR-0046
+    section 2 (`judge::outranks`): the higher source rank wins, then the later `valid_from`,
+    then the later `recorded_at`, and a full tie goes to the new fact. It also wins, whatever the
+    hint's rank, when its source is `raw` or `owner`, its `valid_from` is strictly later than the
+    hint's and the hint is open-ended (no `valid_to`): a present-tense note goes stale, and only
+    a trusted later dated statement retires it; `internet` and `agent` facts never override a
+    higher-ranked one. When the new fact wins, the hint is retracted in favour of it and stays
+    believed outside its valid interval, as `resolve accept` does; otherwise the verdict is
+    applied as a contradiction.
   - **duplicate**: the new fact is retracted in favour of the hint, **the earlier wording is
     kept**, and the hint's `proof_count` rises by one through a `duplicate` proposal row with
     the new fact's `source_ref`, as for an intake duplicate.
@@ -109,7 +113,7 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   whole entities up to `night.judge_batch` new facts (default 25, 1 to 100), cut earlier at
   `night.max_prompt_tokens`; an entity with more is cut into parts of `judge_batch`. A call is
   one C4G turn on `night.route` with no tools: the system prompt `night/judge.txt` (version
-  `judge-v1`) and JSON lines, per entity one `entity` line, the union of its items' hints once
+  `judge-v4`) and JSON lines, per entity one `entity` line, the union of its items' hints once
   as `earlier` lines and its items as `new` lines with the refs of their own hints. The strict
   answer names every new fact once with verdicts only for hints that are not compatible
   (unknown keys, refs, hints of another item or relations are malformed). A malformed answer is

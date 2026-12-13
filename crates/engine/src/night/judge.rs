@@ -16,7 +16,7 @@ use crate::zone;
 pub const JUDGE_SYSTEM: &str = include_str!("judge.txt");
 
 /// The version of [`JUDGE_SYSTEM`], kept with every verdict the garden records.
-pub const PROMPT_VERSION: &str = "judge-v3";
+pub const PROMPT_VERSION: &str = "judge-v4";
 
 /// Characters of a verdict's note kept at most (C7 `ReconcileVerdict.note`).
 pub const MAX_NOTE_CHARS: usize = 500;

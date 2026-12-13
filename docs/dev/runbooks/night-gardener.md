@@ -188,9 +188,9 @@ Expected: the open items with their reasons. The owner settles each with C7 `res
 night never decides them.
 
 Stage d also merges a new fact into an earlier one that says the same (the earlier wording stays
-and its `proof_count` rises) and applies a supersede the source rank allows, silently. Each
-change is recorded with both facts, the judge's model and reason and the embedder's model, and
-can be listed and reversed:
+and its `proof_count` rises) and applies a supersede its rule allows (ADR-0096 section 2),
+silently. Each change is recorded with both facts, the judge's model and reason and the
+embedder's model, and can be listed and reversed:
 
 ```sh
 curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"limit": 20}' \
@@ -306,8 +306,8 @@ be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in call
 (fewer when the prompt would pass `night.max_prompt_tokens`), and hands every verdict with its
 one-line reason to `merge_done`. The garden merges a pair judged `same` into the entity with more
 current facts; when current facts of one attribute keep the pair apart, it first settles them by
-the supersede rule of stage d and tries once more. `different` and `unsure` are only recorded.
-Every verdict handed over is recorded, so the garden never offers that pair again.
+the rank order of stage d's supersede rule and tries once more. `different` and `unsure` are only
+recorded. Every verdict handed over is recorded, so the garden never offers that pair again.
 
 A pair the answer leaves out, names twice or names with a defective item stays undecided; an
 answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
