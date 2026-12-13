@@ -1402,7 +1402,7 @@ fn the_judge_sends_hinted_facts_by_entity_and_hands_the_verdicts_and_its_counts_
     let state = rig.state.lock().unwrap();
     assert_eq!(state.judged.len(), 1);
     let done = &state.judged[0];
-    assert_eq!(done.judge, "model-a judge-v3");
+    assert_eq!(done.judge, "model-a judge-v4");
     let verdicts: Vec<(&str, usize)> = done
         .items
         .iter()

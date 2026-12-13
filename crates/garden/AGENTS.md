@@ -346,7 +346,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
   smaller id. A merge refused for clashing current facts first retracts each loser by
-  `judge::supersedes`, the rule stage d applies, through `judge::supersede_for_merge` (a
+  `judge::outranks`, the rank order of stage d's rule, through `judge::supersede_for_merge` (a
   `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
   is tried once more; a second refusal is `refused` and keeps the retractions. A call that
   merged or retracted renders the core profile and wakes the worker.
