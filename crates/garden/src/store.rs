@@ -48,9 +48,10 @@ const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, then `SCHEMA_20`. A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION` or
-/// `SOURCES_VERSION` is upgraded to it at open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 20;
+/// `SCHEMA_19`, `SCHEMA_20`, then `SCHEMA_21`. A store of [`ALPHA9_VERSION`],
+/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION` or `JOURNAL_VERSION` is upgraded to it at open; an
+/// older one is refused.
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -62,6 +63,10 @@ const MERGE_JOURNAL_VERSION: i64 = 18;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_19`, which added the
 /// sources, memberships and grants.
 const SOURCES_VERSION: i64 = 19;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_20`, which added the
+/// decision journal.
+const JOURNAL_VERSION: i64 = 20;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -511,6 +516,22 @@ CREATE TRIGGER IF NOT EXISTS decision_journal_no_delete BEFORE DELETE ON decisio
 BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
 ";
 
+/// What schema 21 adds: the links between fact versions of different visibility (ADR-0181
+/// section 6), empty after an upgrade.
+const SCHEMA_21: &str = r"
+-- One row per unordered pair, the smaller id first; `reason` is the relation that would have
+-- joined the two into one.
+CREATE TABLE IF NOT EXISTS fact_links (
+    a TEXT NOT NULL REFERENCES facts(id),
+    b TEXT NOT NULL REFERENCES facts(id),
+    reason TEXT NOT NULL CHECK (reason IN ('duplicate', 'supersedes', 'clash')),
+    at INTEGER NOT NULL,
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+) STRICT;
+CREATE INDEX IF NOT EXISTS fact_links_b ON fact_links(b);
+";
+
 /// A public fact over alias `f` that the person `:viewer` may see: every one of its sources
 /// was posted in a space while they were a member of it, or a grant names the fact or its
 /// entity for them (ADR-0181 sections 5 and 8). Intervals are half-open, `[joined_at, left_at)`.
@@ -954,6 +975,46 @@ pub struct MergeRecord {
     pub origin: MergeOrigin,
     /// When it was unmerged.
     pub undone_at: Option<UnixTime>,
+}
+
+/// The relation that would have joined two fact versions of different visibility into one, had
+/// their visibility been the same (ADR-0181 section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkReason {
+    /// The same statement: a judge's `duplicate` or a duplicate proposal.
+    Duplicate,
+    /// A judge's `supersedes`.
+    Supersedes,
+    /// One attribute over overlapping validity in an entity merge.
+    Clash,
+}
+
+impl LinkReason {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Duplicate => "duplicate",
+            Self::Supersedes => "supersedes",
+            Self::Clash => "clash",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Duplicate, Self::Supersedes, Self::Clash]
+            .into_iter()
+            .find(|r| r.as_str() == s)
+    }
+}
+
+/// A link of one fact version to another, as [`Store::links`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The other fact version.
+    pub other: FactId,
+    /// Why they are linked.
+    pub reason: LinkReason,
+    /// When.
+    pub at: UnixTime,
 }
 
 /// A judge's answer on whether two entities are one.
@@ -1415,19 +1476,21 @@ impl Store {
 
     /// Merges entity `from` into `into` of the same kind at transaction time `at`: the name
     /// and aliases of `from` become aliases of `into`, every current version about `from` is
-    /// closed at `at` and rewritten on `into` (vectors included) with `superseded_by` naming
-    /// the copy, attributes that name `from` name `into`, and the unprocessed records resolved
-    /// to `from` are indexed under the names of `into`. `from` keeps its row and its history but
-    /// is no longer found by name. The merge gets a row of the journal, which
-    /// [`Store::unmerge`] reverses; returns its id and the ids of the copies. The owner's entity
-    /// [`OWNER`] is never merged away: asked as `from`, it takes `into` instead, and the owner's
-    /// decision journal keeps the entities as asked.
+    /// closed at `at` and rewritten on `into` (vectors and sources included) with
+    /// `superseded_by` naming the copy, a copy that sets an attribute a current version of
+    /// `into` sets over overlapping validity with a different visibility
+    /// ([`Store::same_visibility`]) is linked to it, attributes that name `from` name `into`,
+    /// and the unprocessed records resolved to `from` are indexed under the names of `into`.
+    /// `from` keeps its row and its history but is no longer found by name. The merge gets a
+    /// row of the journal, which [`Store::unmerge`] reverses; returns its id and the ids of the
+    /// copies. The owner's entity [`OWNER`] is never merged away: asked as `from`, it takes
+    /// `into` instead, and the owner's decision journal keeps the entities as asked.
     ///
     /// # Errors
     ///
     /// [`StoreError::NotFound`] for an unknown id; [`StoreError::Invalid`] for one entity, two
     /// kinds, a merged entity, a current version of `from` recorded after `at`, or a
-    /// single-valued attribute both hold now over overlapping validity.
+    /// single-valued attribute both hold now over overlapping validity with the same visibility.
     pub fn merge_entities(
         &mut self,
         from: &EntityId,
@@ -1462,7 +1525,8 @@ impl Store {
         };
         let moving = current_versions(&tx, from)?;
         let staying = current_versions(&tx, into)?;
-        if let Some((f, k)) = clashes(&moving, &staying).first() {
+        let (clashing, linked) = clashes(&tx, &moving, &staying)?;
+        if let Some((f, k)) = clashing.first() {
             return invalid(format!(
                 "entities {} and {}: current facts {} and {} set {} over overlapping \
                  validity; supersede one first",
@@ -1484,15 +1548,7 @@ impl Store {
             params![from.0, into.0],
         )?;
         let rewritten = redirect_refs(&tx, from, into)?;
-        let mut copies = Vec::with_capacity(moving.len());
-        for f in &moving {
-            let mut c = f.clone();
-            c.id = copy_id(&tx, &f.id, at)?;
-            c.entity = into.clone();
-            c.recorded_at = at;
-            close(&tx, f, at, Some(&c.id))?;
-            copies.push(write_copy(&tx, &f.id, c)?);
-        }
+        let copies = move_facts(&tx, &moving, into, &linked, at)?;
         reindex_entity(&tx, into)?;
         reindex_seeds(&tx, from, into)?;
         let id = write_journal(
@@ -1527,8 +1583,8 @@ impl Store {
     }
 
     /// The pairs of current versions, one of `from` and one of `into`, that set one attribute
-    /// over overlapping validity: what keeps [`Store::merge_entities`] from merging `from` into
-    /// `into`, in the order it reports them.
+    /// over overlapping validity with the same visibility: what keeps
+    /// [`Store::merge_entities`] from merging `from` into `into`, in the order it reports them.
     ///
     /// # Errors
     ///
@@ -1540,7 +1596,7 @@ impl Store {
     ) -> Result<Vec<(Fact, Fact)>, StoreError> {
         let moving = current_versions(&self.conn, from)?;
         let staying = current_versions(&self.conn, into)?;
-        Ok(clashes(&moving, &staying))
+        Ok(clashes(&self.conn, &moving, &staying)?.0)
     }
 
     /// Reverses the merge `id` of the journal at transaction time `at`: `from` is live again
@@ -2118,6 +2174,46 @@ impl Store {
             r.get::<_, String>(0).map(FactId)
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether the fact versions `a` and `b` have the same visibility: one sensitivity, and the
+    /// same people among those with a membership or a grant see both ([`Store::visible`]). The
+    /// owner sees every fact and does not count. The one check of ADR-0181 section 6.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown fact; SQLite errors.
+    pub fn same_visibility(&self, a: &FactId, b: &FactId) -> Result<bool, StoreError> {
+        same_visibility(&self.conn, a, b)
+    }
+
+    /// The links of the fact version `id` to others of different visibility, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown fact; SQLite errors or an unknown reason.
+    pub fn links(&self, id: &FactId) -> Result<Vec<Link>, StoreError> {
+        known_fact(&self.conn, id)?;
+        let rows: Vec<(String, String, UnixTime)> = self
+            .conn
+            .prepare(
+                "SELECT CASE WHEN a = ?1 THEN b ELSE a END, reason, at FROM fact_links
+                 WHERE a = ?1 OR b = ?1 ORDER BY at, a, b",
+            )?
+            .query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(other, reason, at)| {
+                let reason = LinkReason::parse(&reason).ok_or_else(|| {
+                    StoreError::Corrupt(format!("fact {}: link reason {reason}", id.0))
+                })?;
+                Ok(Link {
+                    other: FactId(other),
+                    reason,
+                    at,
+                })
+            })
+            .collect()
     }
 
     /// FTS5 search over fact text and the entity's name and aliases, and over seedbed records,
@@ -3520,11 +3616,11 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`] and [`SCHEMA_20`] in an empty database
-/// (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
-/// [`MERGE_JOURNAL_VERSION`] or [`SOURCES_VERSION`], each in one immediate transaction, so a
-/// failed change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and
-/// refuses any other.
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`] and [`SCHEMA_21`] in an empty
+/// database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
+/// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`] or [`JOURNAL_VERSION`], each in one immediate
+/// transaction, so a failed change leaves the store as it was; opens a store of
+/// [`SCHEMA_VERSION`] as it is and refuses any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -3540,7 +3636,15 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if ![0, ALPHA9_VERSION, MERGE_JOURNAL_VERSION, SOURCES_VERSION].contains(&have) {
+    if ![
+        0,
+        ALPHA9_VERSION,
+        MERGE_JOURNAL_VERSION,
+        SOURCES_VERSION,
+        JOURNAL_VERSION,
+    ]
+    .contains(&have)
+    {
         return invalid(format!(
             "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
              writes, and no build upgrades a store that old: remove the store or reinstall"
@@ -3552,6 +3656,7 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_18)?;
     tx.execute_batch(SCHEMA_19)?;
     tx.execute_batch(SCHEMA_20)?;
+    tx.execute_batch(SCHEMA_21)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -3565,6 +3670,80 @@ type SourceRow = (
     Option<String>,
     Option<UnixTime>,
 );
+
+/// [`Store::same_visibility`] over `c`, inside a caller's unit of work.
+pub(crate) fn same_visibility(c: &Connection, a: &FactId, b: &FactId) -> Result<bool, StoreError> {
+    known_fact(c, a)?;
+    known_fact(c, b)?;
+    let seen = SEEN_BY.replace(":viewer", "p.person");
+    let sql = format!(
+        "SELECT a.sensitivity = b.sensitivity AND NOT EXISTS (
+             SELECT 1 FROM (SELECT person FROM memberships UNION SELECT person FROM grants) p
+             WHERE (SELECT {seen} FROM facts f WHERE f.id = a.id)
+                <> (SELECT {seen} FROM facts f WHERE f.id = b.id))
+         FROM facts a, facts b WHERE a.id = ?1 AND b.id = ?2"
+    );
+    Ok(c.query_row(&sql, params![a.0, b.0], |r| r.get(0))?)
+}
+
+/// Links the fact versions `a` and `b` for `reason` at `at`; a pair already linked keeps its
+/// first link.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] for one version; SQLite errors.
+pub(crate) fn link(
+    c: &Connection,
+    a: &FactId,
+    b: &FactId,
+    reason: LinkReason,
+    at: UnixTime,
+) -> Result<(), StoreError> {
+    if a == b {
+        return invalid(format!("fact {}: cannot link to itself", a.0));
+    }
+    let (a, b) = if a.0 < b.0 { (a, b) } else { (b, a) };
+    c.execute(
+        "INSERT OR IGNORE INTO fact_links (a, b, reason, at) VALUES (?1, ?2, ?3, ?4)",
+        params![a.0, b.0, reason.as_str(), at],
+    )?;
+    Ok(())
+}
+
+/// Removes the link of `a` and `b`; whether there was one.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub(crate) fn unlink(c: &Connection, a: &FactId, b: &FactId) -> Result<bool, StoreError> {
+    let (a, b) = if a.0 < b.0 { (a, b) } else { (b, a) };
+    let n = c.execute(
+        "DELETE FROM fact_links WHERE a = ?1 AND b = ?2",
+        params![a.0, b.0],
+    )?;
+    Ok(n > 0)
+}
+
+/// Adds to the fact version `into` each source of `from` it does not have yet, so `into` holds
+/// the union of both (ADR-0181 section 6).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub(crate) fn add_sources(c: &Connection, into: &FactId, from: &FactId) -> Result<(), StoreError> {
+    c.execute(
+        "INSERT INTO fact_sources (fact, source_ref, observed_at, channel, chat, posted_at)
+         SELECT ?1, s.source_ref, s.observed_at, s.channel, s.chat, s.posted_at
+         FROM fact_sources s
+         WHERE s.fact = ?2 AND NOT EXISTS (
+             SELECT 1 FROM fact_sources t
+             WHERE t.fact = ?1 AND t.source_ref = s.source_ref AND t.channel IS s.channel
+               AND t.chat IS s.chat AND t.posted_at IS s.posted_at)
+         ORDER BY s.rowid",
+        params![into.0, from.0],
+    )?;
+    Ok(())
+}
 
 /// Fails with [`StoreError::NotFound`] unless the fact version `id` exists.
 fn known_fact(c: &Connection, id: &FactId) -> Result<(), StoreError> {
@@ -4004,18 +4183,56 @@ fn current_versions(c: &Connection, e: &EntityId) -> Result<Vec<Fact>, StoreErro
     query_facts(c, &sql, [&e.0])
 }
 
+/// Pairs of a fact of `from` and a fact of `into` in an entity merge.
+type Pairs = Vec<(Fact, Fact)>;
+
 /// The pairs of `moving` and `staying` with one attribute over overlapping validity, by
-/// `moving`, then `staying`.
-fn clashes(moving: &[Fact], staying: &[Fact]) -> Vec<(Fact, Fact)> {
-    let mut out = Vec::new();
+/// `moving`, then `staying`: those of the same visibility ([`same_visibility`]), which keep the
+/// entities apart, and the others, which the merge links.
+fn clashes(
+    c: &Connection,
+    moving: &[Fact],
+    staying: &[Fact],
+) -> Result<(Pairs, Pairs), StoreError> {
+    let (mut clashing, mut linked) = (Vec::new(), Vec::new());
     for f in moving.iter().filter(|f| f.attribute.is_some()) {
         for k in staying {
             if k.attribute == f.attribute && overlap(f, k) {
-                out.push((f.clone(), k.clone()));
+                let pairs = if same_visibility(c, &f.id, &k.id)? {
+                    &mut clashing
+                } else {
+                    &mut linked
+                };
+                pairs.push((f.clone(), k.clone()));
             }
         }
     }
-    out
+    Ok((clashing, linked))
+}
+
+/// Closes each of `moving` at `at` and writes its copy on `into` with its sources, linking the
+/// copy to the facts of `into` that `linked` pairs it with; the copies, in order.
+fn move_facts(
+    tx: &Connection,
+    moving: &[Fact],
+    into: &EntityId,
+    linked: &[(Fact, Fact)],
+    at: UnixTime,
+) -> Result<Vec<FactId>, StoreError> {
+    let mut copies = Vec::with_capacity(moving.len());
+    for f in moving {
+        let mut c = f.clone();
+        c.id = copy_id(tx, &f.id, at)?;
+        c.entity = into.clone();
+        c.recorded_at = at;
+        close(tx, f, at, Some(&c.id))?;
+        let copy = write_copy(tx, &f.id, c)?;
+        for (_, k) in linked.iter().filter(|(m, _)| m.id == f.id) {
+            link(tx, &copy, &k.id, LinkReason::Clash, at)?;
+        }
+        copies.push(copy);
+    }
+    Ok(copies)
 }
 
 /// Whether the valid times of `a` and `b` overlap.

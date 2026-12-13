@@ -1,7 +1,8 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
 //! lexical garden, one C7 request and answer over a socket, the synthetic garden of the
-//! visibility rule with its space, source, viewer and membership builders and the garden of the
-//! read leak test over it, the entity, fact and candidate builders and the seedbed record
+//! visibility rule with its space, source, viewer and membership builders, the garden of the
+//! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
+//! fact and candidate builders and the seedbed record
 //! writer, the synthetic garden of the decision journal with its decisions, the garden that
 //! keeps an owner with its bulk import through the night's path, and the gardens fed the same
 //! records that a rebuild from the archive compares, with the old one's decisions.
@@ -21,6 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
+use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
@@ -404,6 +406,131 @@ pub(crate) fn leak_garden() -> Garden {
     g
 }
 
+/// When the facts of [`links_garden`] are first posted.
+pub(crate) const POSTED: i64 = T0 + 3_600;
+
+/// When the judge, the edge and the merge act on [`links_garden`]: after its writes, before
+/// [`LEAK_NOW`].
+pub(crate) const LINKED_AT: i64 = T0 + 20 * 3_600;
+
+/// The synthetic lexical C7 garden of the merge rule (ADR-0181 section 6): Alice (`p-alice`)
+/// and Bob (`p-bob`) in `group`, and Carol (`p-carol`) in `carol`, her private chat with the
+/// bot, all from [`T0`]; the items Sailboat (`i-boat`), Bicycle (`i-bike`), Tent (`i-tent`) and
+/// Kite (`i-kite`) and the people Dana (`p-dana`) and Dee (`p-dee`), members of no space. Its
+/// facts, each `<id>` from `msg:<id>`, valid from when they are said:
+/// - posted in `group` at [`POSTED`]: `boat-group`, `bike-group`, `tent-group`, `kite-group`
+///   and `dana-city`, Dana's `city`; `tent-again`, restating `tent-group`, an hour later;
+/// - posted in `carol` at [`POSTED`]: `dana-chess` and `dee-sings`;
+/// - owner-only, by `Store::insert_fact`: `boat-owner`, restating `boat-group`, and `dee-city`,
+///   Dee's `city`, at [`POSTED`]; `dee-reads`; `bike-owner`, a later colour of the bicycle, an
+///   hour later.
+pub(crate) fn links_garden() -> Garden {
+    let mut store = people_store(&[
+        ("p-alice", "Alice"),
+        ("p-bob", "Bob"),
+        ("p-carol", "Carol"),
+        ("p-dana", "Dana"),
+        ("p-dee", "Dee"),
+    ]);
+    for (id, name) in [
+        ("i-boat", "Sailboat"),
+        ("i-bike", "Bicycle"),
+        ("i-tent", "Tent"),
+        ("i-kite", "Kite"),
+    ] {
+        store
+            .upsert_entity(&entity(id, EntityKind::Item, name, &[]))
+            .unwrap();
+    }
+    let (group, carol) = (space("group"), space("carol"));
+    member(&mut store, "p-alice", &group, T0, None);
+    member(&mut store, "p-bob", &group, T0, None);
+    member(&mut store, "p-carol", &carol, T0, None);
+    let later = POSTED + 3_600;
+    let said = |id: &str, e: &str, text: &str, at: i64| fact(id, e, text, at, at);
+    for (id, e, text, space, at) in [
+        (
+            "boat-group",
+            "i-boat",
+            "The sailboat is moored in Porto",
+            &group,
+            POSTED,
+        ),
+        (
+            "bike-group",
+            "i-bike",
+            "The bicycle is blue",
+            &group,
+            POSTED,
+        ),
+        (
+            "tent-group",
+            "i-tent",
+            "The tent sleeps four",
+            &group,
+            POSTED,
+        ),
+        (
+            "tent-again",
+            "i-tent",
+            "The tent sleeps four people",
+            &group,
+            later,
+        ),
+        ("kite-group", "i-kite", "The kite is yellow", &group, POSTED),
+        ("dana-chess", "p-dana", "Dana plays chess", &carol, POSTED),
+        ("dee-sings", "p-dee", "Dee sings in a choir", &carol, POSTED),
+    ] {
+        let source = posted(&format!("msg:{id}"), space, at);
+        store
+            .insert_sourced_fact(&said(id, e, text, at), &[source])
+            .unwrap();
+    }
+    let city = attributed(
+        "city",
+        said("dana-city", "p-dana", "Dana lives in Porto", POSTED),
+    );
+    store
+        .insert_sourced_fact(&city, &[posted("msg:dana-city", &group, POSTED)])
+        .unwrap();
+    store
+        .insert_facts(&[
+            said(
+                "boat-owner",
+                "i-boat",
+                "The sailboat is moored at Porto",
+                POSTED,
+            ),
+            attributed(
+                "city",
+                said("dee-city", "p-dee", "Dee lives in Lisbon", POSTED),
+            ),
+            said("dee-reads", "p-dee", "Dee reads poetry", POSTED),
+            said("bike-owner", "i-bike", "The bicycle is red", later),
+        ])
+        .unwrap();
+    lexical(store)
+}
+
+/// Queues the fact `id` of `g` for the night's judge and gives it its lexical hints at `now`;
+/// them.
+pub(crate) fn judge_hints(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
+    g.store_mut()
+        .conn()
+        .execute(
+            "INSERT INTO reconcile_queue (fact, candidate) VALUES (?1, '{}')",
+            [id],
+        )
+        .unwrap();
+    match Edge::new(g.store_mut(), EdgeConfig::default())
+        .hint(&FactId(id.into()), None, now)
+        .unwrap()
+    {
+        Hinted::Hints(hints, _) => hints.into_iter().map(|h| h.0).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A public entity without a domain or attributes.
 pub(crate) fn entity(id: &str, kind: EntityKind, name: &str, aliases: &[&str]) -> Entity {
     Entity {
@@ -696,12 +823,12 @@ pub(crate) fn decide(store: &mut Store) -> Merged {
 }
 
 /// Makes the store file at `path` one of version 19 that keeps its decisions but has no
-/// journal, running `sql` on it as well.
+/// journal and no links, running `sql` on it as well.
 pub(crate) fn before_the_journal(path: &Path, sql: &str) {
     rusqlite::Connection::open(path)
         .unwrap()
         .execute_batch(&format!(
-            "DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
+            "DROP TABLE fact_links; DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
         ))
         .unwrap();
 }

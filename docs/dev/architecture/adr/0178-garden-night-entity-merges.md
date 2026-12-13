@@ -45,16 +45,19 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    - `same` merges into the owner's entity when one side is it, else into the entity with more
      current facts, on a tie the smaller id, with the origin `night`, the judge and the reason,
      and is `merged` with the journal row and the survivor;
+   - a pair of current facts of one attribute over overlapping validity with different
+     visibility (ADR-0181 section 6) does not refuse the merge: both stay current, linked;
    - a merge the store refuses because both entities hold current facts of one attribute over
-     overlapping validity resolves each such pair first by the rank order of the supersede rule
-     of the judge of new facts (ADR-0096 section 2, `judge::outranks`): the higher source rank
-     wins, then the later `valid_from`, then the later recording, then the survivor's fact. The
-     dated supersede of an open-ended fact needs a judge's verdict and does not apply here. The
-     loser is retracted as stage d retracts it, kept outside the winner's valid interval,
-     with a `reconcile_judgement` row (relation and outcome `supersedes`, basis `lexical`, a note
-     naming the merge), so `reconcile_review` lists it and `reconcile_undo` reverses it; an undo
-     writes the fact back on the entity its own entity was merged into. The merge is then retried
-     once. A second refusal is `refused` with the store's message, and the retractions stay.
+     overlapping validity with the same visibility resolves each such pair first by the rank
+     order of the supersede rule of the judge of new facts (ADR-0096 section 2,
+     `judge::outranks`): the higher source rank wins, then the later `valid_from`, then the later
+     recording, then the survivor's fact. The dated supersede of an open-ended fact needs a
+     judge's verdict and does not apply here. The loser is retracted as stage d retracts it,
+     kept outside the winner's valid interval, with a `reconcile_judgement` row (relation and
+     outcome `supersedes`, basis `lexical`, a note naming the merge), so `reconcile_review`
+     lists it and `reconcile_undo` reverses it; an undo writes the fact back on the entity its
+     own entity was merged into. The merge is then retried once. A second refusal is `refused`
+     with the store's message, and the retractions stay.
    A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
    daemon's binary budget is 2,883,584 B, since these methods link the merge code into it.
 
