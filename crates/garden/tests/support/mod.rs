@@ -1,8 +1,9 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
 //! lexical garden, the synthetic garden of the visibility rule with its space, source, viewer
 //! and membership builders, the entity, fact and candidate builders and the seedbed record
-//! writer, the synthetic garden of the decision journal with its decisions, and the garden
-//! that keeps an owner with its bulk import through the night's path.
+//! writer, the synthetic garden of the decision journal with its decisions, the garden that
+//! keeps an owner with its bulk import through the night's path, and the gardens fed the same
+//! records that a rebuild from the archive compares, with the old one's decisions.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -501,16 +502,7 @@ pub(crate) fn journal_garden(store: &mut Store) {
     );
     archived.provenance.source_ref = "archive:7".into();
     store.insert_fact(&archived).unwrap();
-    let cafe = place(store, "Sample Cafe", DECIDED - 10);
-    let osm = Observation {
-        key: "osm_id",
-        value: "node/9000001",
-        checked_at: Some(DECIDED - 10),
-        source: "fixture-osm",
-        confidence: 1.0,
-    };
-    Bed::new(store).observe(&cafe, &osm, DECIDED - 10).unwrap();
-    place(store, "Sample Bakery", DECIDED - 10);
+    sample_places(store, DECIDED - 10);
     seed_record(
         store,
         &cand("Ada Example", "Ada Example moved to Porto"),
@@ -518,8 +510,22 @@ pub(crate) fn journal_garden(store: &mut Store) {
     );
 }
 
-/// The place of [`journal_garden`] named `name`.
-pub(crate) fn journal_place(store: &Store, name: &str) -> EntityId {
+/// The places Sample Cafe, with `osm_id` `node/9000001`, and Sample Bakery, written at `at`.
+fn sample_places(store: &mut Store, at: i64) {
+    let cafe = place(store, "Sample Cafe", at);
+    let osm = Observation {
+        key: "osm_id",
+        value: "node/9000001",
+        checked_at: Some(at),
+        source: "fixture-osm",
+        confidence: 1.0,
+    };
+    Bed::new(store).observe(&cafe, &osm, at).unwrap();
+    place(store, "Sample Bakery", at);
+}
+
+/// The last entity by id, not merged away, whose name or an alias is `name`.
+pub(crate) fn entity_named(store: &Store, name: &str) -> EntityId {
     store.find_entities(name).unwrap().pop().unwrap().id
 }
 
@@ -545,8 +551,8 @@ pub(crate) fn decide(store: &mut Store) -> Merged {
         )
         .unwrap();
     let (cafe, bakery) = (
-        journal_place(store, "Sample Cafe"),
-        journal_place(store, "Sample Bakery"),
+        entity_named(store, "Sample Cafe"),
+        entity_named(store, "Sample Bakery"),
     );
     let verdict = VerdictWrite {
         verdict: 1,
@@ -581,4 +587,84 @@ pub(crate) fn before_the_journal(path: &Path, sql: &str) {
             "DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
         ))
         .unwrap();
+}
+
+/// When a garden of [`fed`] imports its records, before the decisions of [`DECIDED`].
+pub(crate) const FED: i64 = DECIDED - 1_000;
+
+/// The records a garden is rebuilt from: `msg:1` to `msg:4` about the people Ada Example, Ada,
+/// Bob and Bobby, and `archive:7` about Ada Example.
+pub(crate) fn archive_records() -> Vec<c7::ProposeRequest> {
+    let person = c7::EntityKind::Person;
+    vec![
+        cand_of("Ada Example", person, "Ada Example moved to Porto", 1),
+        cand_of("Ada", person, "Ada plays chess", 2),
+        cand_of("Bob", person, "Bob sails on weekends", 3),
+        cand_of("Bobby", person, "Bobby fixed the boat", 4),
+        c7::ProposeRequest {
+            source_ref: "archive:7".into(),
+            ..cand_of("Ada Example", person, "Ada Example reads poetry", 7)
+        },
+    ]
+}
+
+/// A lexical garden over a fresh in-memory store, keeping the owner [`OWNER_NAME`] with
+/// [`OWNER_ALIASES`] when `owner`, with the places Sample Cafe, with `osm_id` `node/9000001`,
+/// and Sample Bakery, fed `records` through the night's import path at [`FED`], each accepted.
+pub(crate) fn fed(owner: bool, records: &[c7::ProposeRequest]) -> Garden {
+    let mut g = if owner {
+        owner_garden()
+    } else {
+        lexical(Store::open_in_memory().unwrap())
+    };
+    sample_places(g.store_mut(), FED);
+    for o in bulk_import(&mut g, records, FED) {
+        assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
+    }
+    g
+}
+
+/// The owner's decisions on a garden [`fed`] the [`archive_records`], a second apart from
+/// [`DECIDED`] on: merges Ada Example into Ada; forgets `seed:3`, the record of Bob, by the
+/// command `s1-t2` and `archive:7` by `s1-t3`; gives Sample Cafe the verdict `+1` over Sample
+/// Bakery from `chat:msg-1`; merges Bobby into Bob and unmerges them.
+pub(crate) fn archive_decisions(store: &mut Store) {
+    let owner = MergeOrigin::new("owner");
+    let (ada_example, ada) = (
+        entity_named(store, "Ada Example"),
+        entity_named(store, "Ada"),
+    );
+    store
+        .merge_entities(&ada_example, &ada, &owner, DECIDED + 1)
+        .unwrap();
+    store
+        .forget(&[ForgetRef::Seed(3)], "not about Bob", "s1-t2", DECIDED + 2)
+        .unwrap();
+    store
+        .forget(
+            &[ForgetRef::Journal("archive:7".into())],
+            "a wrong source",
+            "s1-t3",
+            DECIDED + 3,
+        )
+        .unwrap();
+    let (cafe, bakery) = (
+        entity_named(store, "Sample Cafe"),
+        entity_named(store, "Sample Bakery"),
+    );
+    let verdict = VerdictWrite {
+        verdict: 1,
+        note: Some("good soup"),
+        said_at: DECIDED - 60,
+        source_ref: "chat:msg-1",
+        better_than: Some(&bakery),
+    };
+    Bed::new(store)
+        .verdict(&cafe, &verdict, DECIDED + 4)
+        .unwrap();
+    let (bobby, bob) = (entity_named(store, "Bobby"), entity_named(store, "Bob"));
+    let merged = store
+        .merge_entities(&bobby, &bob, &owner, DECIDED + 5)
+        .unwrap();
+    store.unmerge(merged.id, "owner", DECIDED + 6).unwrap();
 }

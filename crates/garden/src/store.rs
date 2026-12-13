@@ -1370,7 +1370,9 @@ impl Store {
     /// the copy, attributes that name `from` name `into`, and the unprocessed records resolved
     /// to `from` are indexed under the names of `into`. `from` keeps its row and its history but
     /// is no longer found by name. The merge gets a row of the journal, which
-    /// [`Store::unmerge`] reverses; returns its id and the ids of the copies.
+    /// [`Store::unmerge`] reverses; returns its id and the ids of the copies. The owner's entity
+    /// [`OWNER`] is never merged away: asked as `from`, it takes `into` instead, and the owner's
+    /// decision journal keeps the entities as asked.
     ///
     /// # Errors
     ///
@@ -1388,22 +1390,27 @@ impl Store {
             return invalid(format!("entity {}: cannot merge into itself", from.0));
         }
         let tx = Unit::begin(&self.conn)?;
-        let (gone, kept) = (live_entity(&tx, from)?, live_entity(&tx, into)?);
-        if gone.kind != kept.kind {
+        let (asked_from, asked_into) = (live_entity(&tx, from)?, live_entity(&tx, into)?);
+        if asked_from.kind != asked_into.kind {
             return invalid(format!(
                 "entity {} is a {}, entity {} a {}: only one kind merges",
-                from.0, gone.kind, into.0, kept.kind
+                from.0, asked_from.kind, into.0, asked_into.kind
             ));
         }
         let decision = owner_asked(origin)
             .then(|| {
                 merge_payload(
-                    gone.kind,
-                    (gone.name.as_str(), gone.aliases.as_slice()),
-                    (kept.name.as_str(), kept.aliases.as_slice()),
+                    asked_from.kind,
+                    (asked_from.name.as_str(), asked_from.aliases.as_slice()),
+                    (asked_into.name.as_str(), asked_into.aliases.as_slice()),
                 )
             })
             .transpose()?;
+        let (from, into, gone, kept) = if from.0 == OWNER {
+            (into, from, asked_into, asked_from)
+        } else {
+            (from, into, asked_from, asked_into)
+        };
         let moving = current_versions(&tx, from)?;
         let staying = current_versions(&tx, into)?;
         if let Some((f, k)) = clashes(&moving, &staying).first() {

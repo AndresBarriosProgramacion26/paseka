@@ -551,10 +551,11 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
 
 /// Applies the judge `judge`'s verdict on one pair at `now` in one unit of work, after
 /// [`check`] (ADR-0178 section 3). A pair with an entity merged away is `stale` and records
-/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges into the entity
-/// with more current facts, on a tie the smaller id; a refused merge first settles each clash
-/// of current facts by the supersede rule of stage d, the survivor's fact winning a full tie,
-/// then is tried once more, and a second refusal is `refused` with the retractions kept.
+/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges into the owner's
+/// entity when one side is it, else into the entity with more current facts, on a tie the
+/// smaller id; a refused merge first settles each clash of current facts by the supersede rule
+/// of stage d, the survivor's fact winning a full tie, then is tried once more, and a second
+/// refusal is `refused` with the retractions kept.
 ///
 /// # Errors
 ///
@@ -726,13 +727,20 @@ fn live(store: &Store, id: &EntityId) -> Result<bool, StoreError> {
     Ok(store.survivor(id)?.is_some_and(|e| e.id == *id))
 }
 
-/// The pair as `(from, into)`: `into` holds more current facts at `now`, on a tie the smaller id.
+/// The pair as `(from, into)`: `into` is the owner's entity ([`crate::store::OWNER`]) when
+/// either is, else the one with more current facts at `now`, on a tie the smaller id.
 fn survivor_last(
     store: &Store,
     a: EntityId,
     b: EntityId,
     now: UnixTime,
 ) -> Result<(EntityId, EntityId), StoreError> {
+    if a.0 == crate::store::OWNER {
+        return Ok((b, a));
+    }
+    if b.0 == crate::store::OWNER {
+        return Ok((a, b));
+    }
     let left = store.count_of(&a, now, now)?;
     let right = store.count_of(&b, now, now)?;
     Ok(if left > right || (left == right && a < b) {
