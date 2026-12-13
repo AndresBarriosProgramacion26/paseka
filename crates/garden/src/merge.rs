@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::decisions::OWNER;
 use crate::edge::{Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, one_edit_alike, wire_kind};
 use crate::embed::{dot, l2_normalize};
 use crate::judge::{self, Refused};
@@ -638,9 +639,6 @@ pub fn apply(
 pub const REVIEW_PAGE: usize = 20;
 /// Most merges of one `merge_review` page.
 pub const MAX_REVIEW_PAGE: usize = 50;
-
-/// Who asks for the unmerges of [`undo`].
-const OWNER: &str = "owner";
 
 /// The merges of the journal, newest first, paged by `req`. Reads only.
 ///

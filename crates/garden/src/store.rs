@@ -20,7 +20,8 @@
 //! the row taken (ADR-0051 section 5).
 //!
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
-//! verdict on a pair of entities a row of `merge_verdicts`.
+//! verdict on a pair of entities a row of `merge_verdicts`. Each decision of the owner is also a
+//! row of the append-only `decision_journal` ([`crate::decisions`]).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -30,6 +31,7 @@ use std::path::Path;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+use crate::decisions::{DecisionKind, forget_payload, merge_payload, owner_asked, record};
 use crate::edge::{secs, seed_ref, ttl_kind};
 use crate::model::{
     Attrs, Domain, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Hardness, ModelError,
@@ -44,10 +46,10 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`, then
-/// `SCHEMA_19`. A store of [`ALPHA9_VERSION`] or `MERGE_JOURNAL_VERSION` is upgraded to it at
-/// open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 19;
+/// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
+/// `SCHEMA_19`, then `SCHEMA_20`. A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION` or
+/// `SOURCES_VERSION` is upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -55,6 +57,10 @@ pub const ALPHA9_VERSION: i64 = 17;
 /// `PRAGMA user_version` of the stores whose schema is `SCHEMA` and `SCHEMA_18`, which added the
 /// merge journal.
 const MERGE_JOURNAL_VERSION: i64 = 18;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_19`, which added the
+/// sources, memberships and grants.
+const SOURCES_VERSION: i64 = 19;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -483,6 +489,25 @@ CREATE INDEX IF NOT EXISTS grants_person ON grants(person);
 INSERT INTO fact_sources (fact, source_ref, observed_at)
     SELECT f.id, f.source_ref, f.observed_at FROM facts f
     WHERE NOT EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact = f.id);
+";
+
+/// What schema 20 adds: the owner's decision journal ([`crate::decisions`]), empty after an
+/// upgrade. The triggers keep it append-only.
+const SCHEMA_20: &str = r"
+-- One row per decision of the owner; `payload` is a JSON object of stable keys, never row or
+-- entity ids, so a garden rebuilt from the archive can apply it again.
+CREATE TABLE IF NOT EXISTS decision_journal (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('merge', 'unmerge', 'place_verdict', 'forget', 'answer')),
+    payload TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS decision_journal_no_update BEFORE UPDATE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS decision_journal_no_delete BEFORE DELETE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
 ";
 
 /// A public fact over alias `f` that the person `:viewer` may see: every one of its sources
@@ -1285,6 +1310,15 @@ impl Store {
                 from.0, gone.kind, into.0, kept.kind
             ));
         }
+        let decision = owner_asked(origin)
+            .then(|| {
+                merge_payload(
+                    gone.kind,
+                    (gone.name.as_str(), gone.aliases.as_slice()),
+                    (kept.name.as_str(), kept.aliases.as_slice()),
+                )
+            })
+            .transpose()?;
         let moving = current_versions(&tx, from)?;
         let staying = current_versions(&tx, into)?;
         if let Some((f, k)) = clashes(&moving, &staying).first() {
@@ -1344,6 +1378,9 @@ impl Store {
                     .collect(),
             },
         )?;
+        if let Some(payload) = &decision {
+            record(&tx, at, &origin.by, DecisionKind::Merge, payload)?;
+        }
         tx.commit()?;
         Ok(Merged { id, copies })
     }
@@ -1403,6 +1440,7 @@ impl Store {
                 j.record.at
             ));
         }
+        let decision = journal_keys(&tx, &j)?;
         tx.execute(
             "UPDATE entities SET merged_into = NULL WHERE id = ?1",
             [&from.0],
@@ -1449,6 +1487,7 @@ impl Store {
                 merge: Some(id),
             },
         )?;
+        record(&tx, at, by, DecisionKind::Unmerge, &decision)?;
         tx.commit()?;
         Ok(())
     }
@@ -2323,6 +2362,8 @@ impl Store {
             )?;
             out.push(Changed { marks, queue });
         }
+        let decision = forget_payload(&tx, refs, Some(reason), false)?;
+        record(&tx, at, provenance, DecisionKind::Forget, &decision)?;
         tx.commit()?;
         Ok(out)
     }
@@ -2361,6 +2402,8 @@ impl Store {
             )?;
             out.push(Changed { marks, queue });
         }
+        let decision = forget_payload(&tx, refs, None, true)?;
+        record(&tx, at, provenance, DecisionKind::Forget, &decision)?;
         tx.commit()?;
         Ok(out)
     }
@@ -3256,11 +3299,11 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`] and [`SCHEMA_19`] in an empty database (`user_version` 0)
-/// and adds [`SCHEMA_18`] and [`SCHEMA_19`] to a store of [`ALPHA9_VERSION`] or
-/// [`MERGE_JOURNAL_VERSION`], each in one
-/// immediate transaction, so a failed change leaves the store as it was; opens a store of
-/// [`SCHEMA_VERSION`] as it is and refuses any other.
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`] and [`SCHEMA_20`] in an empty database
+/// (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
+/// [`MERGE_JOURNAL_VERSION`] or [`SOURCES_VERSION`], each in one immediate transaction, so a
+/// failed change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and
+/// refuses any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -3276,7 +3319,7 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 && have != ALPHA9_VERSION && have != MERGE_JOURNAL_VERSION {
+    if ![0, ALPHA9_VERSION, MERGE_JOURNAL_VERSION, SOURCES_VERSION].contains(&have) {
         return invalid(format!(
             "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
              writes, and no build upgrades a store that old: remove the store or reinstall"
@@ -3287,6 +3330,7 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
     }
     tx.execute_batch(SCHEMA_18)?;
     tx.execute_batch(SCHEMA_19)?;
+    tx.execute_batch(SCHEMA_20)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -3324,7 +3368,7 @@ fn user_version(c: &Connection) -> Result<i64, StoreError> {
 }
 
 /// A name as matched: lowercase, with runs of whitespace as one space and none at the ends.
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -3639,6 +3683,24 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
             .map(|(f, c)| (FactId(f), FactId(c)))
             .collect(),
     })
+}
+
+/// The `from` and `into` keys of the merge `j` as the decision journal records them, each
+/// entity's names before the merge.
+fn journal_keys(c: &Connection, j: &Journal) -> Result<Value, StoreError> {
+    let into = &j.record.into;
+    let now =
+        load_entity(c, into)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", into.0)))?;
+    merge_payload(
+        j.record.kind,
+        (j.from_name.as_str(), j.from_aliases.as_slice()),
+        (now.name.as_str(), j.into_aliases.as_slice()),
+    )
+}
+
+/// The decision journal's keys of the row `id` of the merge journal.
+pub(crate) fn merge_keys(c: &Connection, id: i64) -> Result<Value, StoreError> {
+    journal_keys(c, &load_merge(c, id)?)
 }
 
 /// Writes one row of `merge_verdicts` for `v`, the smaller id first; returns its id.
@@ -4301,7 +4363,7 @@ fn decode_fact(raw: RawFact) -> Result<Fact, StoreError> {
     Ok(f)
 }
 
-fn load_entity(c: &Connection, id: &EntityId) -> Result<Option<Entity>, StoreError> {
+pub(crate) fn load_entity(c: &Connection, id: &EntityId) -> Result<Option<Entity>, StoreError> {
     let row: Option<(String, String, Option<String>, Option<String>)> = c
         .query_row(
             "SELECT kind, name, domain, attrs FROM entities WHERE id = ?1",

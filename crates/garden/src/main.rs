@@ -12,6 +12,11 @@
 //! `paseka-garden places search|add-candidate|verdict ...`: clients of the daemon's socket over the
 //! bed (ADR-0080 section 7). Each prints one JSON object on stdout: the answer, exit 0; or an
 //! error, exit 1, or exit 2 for arguments that form no command.
+//!
+//! `paseka-garden decisions export STORE`: writes the journal entries of the owner's decisions
+//! already in the store file `STORE` (ADR-0178 section 10), after the upgrade every open does.
+//! It prints one JSON object on stdout: the counts per kind and each decision without a stable
+//! key, exit 0; or an error, exit 1.
 
 #![forbid(unsafe_code)]
 
@@ -31,7 +36,7 @@ use paseka_garden::profile::Profile;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, bind, open};
 use paseka_garden::store::{Store, StoreError};
 use paseka_garden::worker::{self, Clock, SystemClock, Wake, Worker};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const USAGE: &str = "\
 usage: paseka-garden serve [--config PATH]
@@ -45,6 +50,7 @@ usage: paseka-garden serve [--config PATH]
            [--checked-at UNIX] [--config PATH]
        paseka-garden places verdict (--id ID | --name NAME) --verdict -1|0|+1 --source-ref REF
            [--note TEXT] [--said-at UNIX] [--better-than ID] [--config PATH]
+       paseka-garden decisions export STORE
 example: paseka-garden places search --cuisine noodles --near '0.5041, -25.0032' --limit 3
 example: paseka-garden places add-candidate 'Tidepool Kitchen' --source fixture-delivery-app \\
            --attr 'address=Harbour Row 9' --attr cuisine=seafood
@@ -72,6 +78,12 @@ fn main() -> ExitCode {
             return help();
         }
         return places_command(sub, rest);
+    }
+    if let [decisions, export, store] = args.as_slice()
+        && decisions == "decisions"
+        && export == "export"
+    {
+        return export_decisions(Path::new(store));
     }
     let flag = match args.as_slice() {
         [command] if command == "serve" => None,
@@ -174,6 +186,25 @@ fn places_command(sub: &str, args: &[OsString]) -> ExitCode {
     };
     let mut out = std::io::stdout().lock();
     match writeln!(out, "{line}").and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::from(code),
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Writes the journal entries of the owner's decisions already in the existing store at `path`
+/// and prints the one JSON report.
+fn export_decisions(path: &Path) -> ExitCode {
+    let exported = if path.is_file() {
+        Store::open(path).and_then(|mut s| s.export_decisions())
+    } else {
+        Err(StoreError::NotFound(format!("store {}", path.display())))
+    };
+    let (code, value) = match exported {
+        Ok(report) => (0, report.to_json()),
+        Err(e) => (1, json!({"error": e.class(), "message": e.to_string()})),
+    };
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{value}").and_then(|()| out.flush()) {
         Ok(()) => ExitCode::from(code),
         Err(_) => ExitCode::from(1),
     }

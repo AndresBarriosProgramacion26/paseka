@@ -112,7 +112,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 19);
+        assert_eq!(s.schema_version().unwrap(), 20);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -129,7 +129,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 19);
+    assert_eq!(s.schema_version().unwrap(), 20);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -241,8 +241,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            20,
-            "schema version 20 is newer than 19: run the build that wrote it",
+            21,
+            "schema version 21 is newer than 20: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -272,7 +272,8 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 19);
+    assert_eq!(upgraded.schema_version().unwrap(), 20);
+    assert_eq!(upgraded.decisions().unwrap(), []);
     assert_eq!(
         upgraded
             .entity(&EntityId("e1".into()))
@@ -325,12 +326,49 @@ fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE merge_verdicts; DROP TABLE merge_journal; DROP TABLE grants;
-             DROP TABLE memberships; DROP TABLE fact_sources; PRAGMA user_version = 18;",
+            "DROP TABLE decision_journal; DROP TABLE merge_verdicts; DROP TABLE merge_journal;
+             DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
+             PRAGMA user_version = 18;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 19);
+    assert_eq!(store.schema_version().unwrap(), 20);
+    assert_eq!(store.decisions().unwrap(), []);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
+/// A fresh store has the empty decision journal, and a store at version 19 with decisions takes
+/// it, empty, at its next open and ends with the schema of a fresh store.
+#[test]
+fn a_store_at_version_19_takes_the_empty_decision_journal_at_open() {
+    let dir = TempDir::new("v19-journal");
+    let (path, fresh) = (dir.0.join("garden.db"), dir.0.join("fresh.db"));
+    let new = Store::open(&fresh).unwrap();
+    assert_eq!(new.decisions().unwrap(), []);
+    drop(new);
+    let fresh = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    let mut store = Store::open(&path).unwrap();
+    store
+        .forget(
+            &[ForgetRef::Journal("c8:7".into())],
+            "a wrong turn",
+            "s1-t2",
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(store.decisions().unwrap().len(), 1);
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE decision_journal; PRAGMA user_version = 19;")
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 20);
+    assert_eq!(store.decisions().unwrap(), []);
     drop(store);
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),
@@ -384,7 +422,7 @@ fn the_facts_of_a_store_at_version_17_stay_owner_only_after_the_upgrade() {
         .unwrap();
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 19);
+    assert_eq!(store.schema_version().unwrap(), 20);
     store
         .join_space(&EntityId("p-bob".into()), &space("group"), NOW - DAY)
         .unwrap();
@@ -431,12 +469,13 @@ fn the_facts_of_a_store_at_version_18_stay_owner_only_after_the_upgrade() {
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute_batch(
-            "DROP TABLE grants; DROP TABLE memberships; DROP TABLE fact_sources;
-             PRAGMA user_version = 18;",
+            "DROP TABLE decision_journal; DROP TABLE grants; DROP TABLE memberships;
+             DROP TABLE fact_sources; PRAGMA user_version = 18;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 19);
+    assert_eq!(store.schema_version().unwrap(), 20);
+    assert_eq!(store.decisions().unwrap(), []);
     assert_owner_only(
         &store,
         &[
