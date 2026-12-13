@@ -10,7 +10,7 @@ use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
 use paseka_garden::model::FactId;
 use paseka_garden::wire::c7;
-use support::lexical_garden;
+use support::{current, hint, lexical_garden};
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
@@ -56,17 +56,6 @@ fn accept(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> String {
     outcome.fact_id.clone().unwrap()
 }
 
-/// Gives `id` its (lexical) hints at `now`; them.
-fn hint(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
-    match Edge::new(g.store_mut(), EdgeConfig::default())
-        .hint(&FactId(id.into()), None, now)
-        .unwrap()
-    {
-        Hinted::Hints(hints, _) => hints.into_iter().map(|h| h.0).collect(),
-        other => panic!("{other:?}"),
-    }
-}
-
 fn verdict(hint: &str, relation: c7::ReconcileRelation, note: &str) -> c7::ReconcileVerdict {
     c7::ReconcileVerdict {
         hint: hint.into(),
@@ -91,15 +80,6 @@ fn done(
     let answer = g.garden_reconcile_done(&req, now).unwrap();
     assert!(answer.failed.is_none(), "{:?}", answer.failed);
     answer.items
-}
-
-fn current(g: &Garden, id: &str) -> bool {
-    g.store()
-        .fact(&FactId(id.into()))
-        .unwrap()
-        .unwrap()
-        .superseded_at
-        .is_none()
 }
 
 fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
@@ -228,8 +208,8 @@ fn a_duplicate_merges_into_the_earlier_fact_and_an_undo_brings_it_back() {
     let outcome = &items[0].outcomes[0];
     assert_eq!(outcome.applied, c7::ReconcileApplied::Merged);
     let change = outcome.change_id.unwrap();
-    assert!(!current(&g, &new));
-    assert!(current(&g, &dog));
+    assert!(!current(g.store(), &new));
+    assert!(current(g.store(), &dog));
     assert_eq!(proof_count(g.store(), &FactId(dog.clone())).unwrap(), 2);
     assert_eq!(texts_at(&g, at), ["Ada has a dog called Biscuit."]);
     assert_eq!(
@@ -261,7 +241,7 @@ fn a_duplicate_merges_into_the_earlier_fact_and_an_undo_brings_it_back() {
         .change;
     assert_eq!(undone.state, c7::ChangeState::Undone);
     let copy = undone.restored.clone().unwrap();
-    assert!(current(&g, &copy));
+    assert!(current(g.store(), &copy));
     assert_eq!(proof_count(g.store(), &FactId(dog.clone())).unwrap(), 1);
     assert_eq!(texts_at(&g, at + 10).len(), 2);
     assert_eq!(texts_at(&g, at + 5), ["Ada has a dog called Biscuit."]);
@@ -310,7 +290,7 @@ fn a_supersede_the_rank_allows_retracts_the_earlier_fact_and_an_undo_restores_it
         items[0].outcomes[0].applied,
         c7::ReconcileApplied::Superseded
     );
-    assert!(!current(&g, &riga));
+    assert!(!current(g.store(), &riga));
     assert_eq!(held(&g, at, at), ["Ada moved to Porto."]);
     assert_eq!(
         held(&g, T0 + 1, at),
@@ -322,7 +302,7 @@ fn a_supersede_the_rank_allows_retracts_the_earlier_fact_and_an_undo_restores_it
         .unwrap()
         .change;
     let copy = undone.restored.unwrap();
-    assert!(current(&g, &copy));
+    assert!(current(g.store(), &copy));
     assert_eq!(held(&g, at + 10, at + 10).len(), 2, "both hold again");
     assert_eq!(
         held(&g, T0 + 1, at + 10),
@@ -376,7 +356,7 @@ fn a_later_dated_trusted_fact_supersedes_an_open_ended_higher_ranked_one() {
     let mut g = lexical_garden(&[], &[]);
     let (salary, last, outcome) = judged_last_day(&mut g, None, c7::SourceKind::Raw, DAY_300);
     assert_eq!(outcome.applied, c7::ReconcileApplied::Superseded);
-    assert!(!current(&g, &salary) && current(&g, &last));
+    assert!(!current(g.store(), &salary) && current(g.store(), &last));
     let at = DAY_300 + DAY;
     assert_eq!(held(&g, at, at), [LAST_DAY]);
     assert_eq!(
@@ -403,7 +383,7 @@ fn a_later_dated_trusted_fact_supersedes_an_open_ended_higher_ranked_one() {
         .unwrap()
         .change;
     assert_eq!(undone.state, c7::ChangeState::Undone);
-    assert!(current(&g, &undone.restored.unwrap()));
+    assert!(current(g.store(), &undone.restored.unwrap()));
     let mut both = held(&g, at + 10, at + 10);
     both.sort();
     assert_eq!(both, [LAST_DAY, SALARY], "both hold again");
@@ -419,7 +399,10 @@ fn a_later_dated_fact_of_a_lower_trust_source_stays_a_contradiction() {
             c7::ReconcileApplied::Contradiction,
             "{source:?}"
         );
-        assert!(current(&g, &salary) && current(&g, &last), "{source:?}");
+        assert!(
+            current(g.store(), &salary) && current(g.store(), &last),
+            "{source:?}"
+        );
     }
 }
 
@@ -429,7 +412,7 @@ fn a_closed_higher_ranked_fact_keeps_the_rank_rule() {
     let (salary, last, outcome) =
         judged_last_day(&mut g, Some(T0 + 400 * DAY), c7::SourceKind::Raw, DAY_300);
     assert_eq!(outcome.applied, c7::ReconcileApplied::Contradiction);
-    assert!(current(&g, &salary) && current(&g, &last));
+    assert!(current(g.store(), &salary) && current(g.store(), &last));
 }
 
 #[test]
@@ -443,7 +426,7 @@ fn a_trusted_fact_dated_no_later_does_not_supersede_a_higher_ranked_one() {
             "valid from {from}"
         );
         assert!(
-            current(&g, &salary) && current(&g, &last),
+            current(g.store(), &salary) && current(g.store(), &last),
             "valid from {from}"
         );
     }
@@ -524,7 +507,7 @@ fn an_undo_in_the_second_of_the_verdict_leaves_the_restored_fact_current() {
             assert_eq!(vectors, 1, "{relation:?}: the copy has its vector");
         } else {
             assert_eq!(relation, c7::ReconcileRelation::Contradiction);
-            assert!(current(&g, &earlier) && current(&g, &new));
+            assert!(current(g.store(), &earlier) && current(g.store(), &new));
         }
         assert_eq!(texts_at(&g, at).len(), 2, "{relation:?}: both facts hold");
         assert_eq!(orphan_vectors(&g), 0, "{relation:?}");
@@ -567,7 +550,7 @@ fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
     );
     let outcome = &items[0].outcomes[0];
     assert_eq!(outcome.applied, c7::ReconcileApplied::Contradiction);
-    assert!(current(&g, &tea) && current(&g, &coffee));
+    assert!(current(g.store(), &tea) && current(g.store(), &coffee));
     let digest = g
         .garden_digest(&c7::DigestRequest { limit: None })
         .unwrap()
@@ -690,7 +673,7 @@ fn a_contradiction_takes_precedence_and_the_rest_is_recorded_not_applied() {
             (a.clone(), c7::ReconcileApplied::NotApplied),
         ]
     );
-    assert!(current(&g, &new));
+    assert!(current(g.store(), &new));
 }
 
 /// `reconcile_done` is idempotent: the second call answers the stored outcomes and changes
@@ -739,7 +722,7 @@ fn done_twice_changes_nothing_stale_hints_and_refusals() {
         T0 + 2 * DAY,
     );
     assert!(matches!(refused, Err(ApiError::Invalid(_))), "{refused:?}");
-    assert!(current(&g, &new), "nothing applied");
+    assert!(current(g.store(), &new), "nothing applied");
 
     g.store_mut()
         .supersede(&FactId(cat.clone()), T0 + DAY + 5)
@@ -813,8 +796,11 @@ fn a_failed_item_rolls_back_alone() {
         .unwrap();
     assert_eq!(answer.items.len(), 1);
     assert!(answer.failed.is_some());
-    assert!(!current(&g, &new));
-    assert!(current(&g, &kitten), "the failed item changed nothing");
+    assert!(!current(g.store(), &new));
+    assert!(
+        current(g.store(), &kitten),
+        "the failed item changed nothing"
+    );
     assert_eq!(proof_count(g.store(), &FactId(cat)).unwrap(), 1);
     let waiting: String = g
         .store()

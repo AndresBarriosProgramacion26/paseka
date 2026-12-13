@@ -21,13 +21,13 @@ use paseka_garden::model::{FactId, GrantTarget, Source, Viewer};
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::{SearchParams, Searcher};
 use paseka_garden::serve::{Server, TIMEOUT};
-use paseka_garden::store::{Indexed, Link, LinkReason, Store};
+use paseka_garden::store::{Indexed, LinkReason, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{SystemClock, Wake};
 use serde_json::{Value, json};
 use support::{
-    ADMIN_FACT, LEAK_NOW, LINKED_AT, POSTED, Scratch, T0, bulk_import, cand_of, entity_id,
-    judge_hints, leak_embedder, leak_garden, lexical, links_garden, person, posted, request,
+    ADMIN_FACT, LEAK_NOW, LINKED_AT, POSTED, Scratch, T0, bulk_import, cand_of, current, entity_id,
+    judge_hints, leak_embedder, leak_garden, lexical, link, links_garden, person, posted, request,
     served, space, visibility_garden,
 };
 
@@ -466,12 +466,6 @@ fn judged(
     done.items[0].outcomes[0].clone()
 }
 
-/// Whether the fact version `id` is current.
-fn current(store: &Store, id: &str) -> bool {
-    let f = store.fact(&FactId(id.into())).unwrap().unwrap();
-    f.superseded_at.is_none()
-}
-
 /// The current version of what the fact version `id` says: itself, or the copy a merge wrote.
 fn version(store: &Store, id: &str) -> String {
     let f = store.fact(&FactId(id.into())).unwrap().unwrap();
@@ -482,15 +476,6 @@ fn version(store: &Store, id: &str) -> String {
 fn linked(store: &Store, id: &str) -> Vec<String> {
     let links = store.links(&FactId(id.into())).unwrap();
     links.into_iter().map(|l| l.other.0).collect()
-}
-
-/// A link to `other` of `reason` written at `at`.
-fn link(other: &str, reason: LinkReason, at: i64) -> Link {
-    Link {
-        other: FactId(other.into()),
-        reason,
-        at,
-    }
 }
 
 #[test]

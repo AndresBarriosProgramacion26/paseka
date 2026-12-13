@@ -33,7 +33,7 @@ use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, Verd
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::index_missing;
 use paseka_garden::serve::Server;
-use paseka_garden::store::{ForgetRef, MergeOrigin, Merged, Store};
+use paseka_garden::store::{ForgetRef, Link, LinkReason, MergeOrigin, Merged, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::Clock;
 
@@ -522,12 +522,32 @@ pub(crate) fn judge_hints(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
             [id],
         )
         .unwrap();
+    hint(g, id, now)
+}
+
+/// Gives the waiting fact `id` its (lexical) hints at `now`; them.
+pub(crate) fn hint(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
     match Edge::new(g.store_mut(), EdgeConfig::default())
         .hint(&FactId(id.into()), None, now)
         .unwrap()
     {
         Hinted::Hints(hints, _) => hints.into_iter().map(|h| h.0).collect(),
         other => panic!("{other:?}"),
+    }
+}
+
+/// Whether the fact version `id` is current.
+pub(crate) fn current(store: &Store, id: &str) -> bool {
+    let f = store.fact(&FactId(id.into())).unwrap().unwrap();
+    f.superseded_at.is_none()
+}
+
+/// A link to `other` of `reason` written at `at`.
+pub(crate) fn link(other: &str, reason: LinkReason, at: i64) -> Link {
+    Link {
+        other: FactId(other.into()),
+        reason,
+        at,
     }
 }
 
