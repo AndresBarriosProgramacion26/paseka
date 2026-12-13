@@ -87,10 +87,43 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    after the module map, and a push that changes an ADR triggers it, so a worker never writes the
    ADR index by hand.
 
+10. The owner's decision journal (built, schema 20; amendment of 2026-12-13). The owner's
+    manual decisions live only as changes of the store, so a garden rebuilt from the archive
+    loses them; the journal keeps them for a rebuild to apply again.
+    - Table `decision_journal`: `id` (monotonic), `at`, `by`, `kind` and `payload`, a JSON
+      object of stable keys. `kind` is `merge`, `unmerge`, `place_verdict`, `forget` or
+      `answer`; `answer`, an answer to a question of the gardener, is reserved. Triggers refuse
+      every update and delete. A store of version 17, 18 or 19 takes the table empty at open.
+    - Owner decisions only, each written in its own unit of work: `Store::merge_entities` when
+      `asked_by` or `judge` is `owner` (the night judge's merges are left out, a rebuild derives
+      them again); every `Store::unmerge`, `by` as asked; `places::Bed::verdict` for a new
+      verdict, `by` `owner` (a repeated `source_ref` writes nothing); `Store::forget` and its
+      undo `Store::unforget`, `by` the owner's command (`provenance`).
+    - Stable keys, never a row id or an entity id. An entity is `kind`, `name` as stored and
+      `aliases` after the store's `norm`, sorted, each once. A merge and its unmerge carry
+      `from` and `into`, each entity's names before the merge. A place verdict carries `place`
+      and `better_than`, each the entity key with the place's current `osm_id` and `location`:
+      the inputs of the dedup rule of ADR-0080 section 6, by which an import finds a place again
+      (one `osm_id` is one place whatever its name, else a similar name near its point, else its
+      one equal name); and `verdict`, `note`, `said_at` and `source_ref`. A forget carries
+      `refs`, `reason` (none for an undo) and `undo`. A `c8:`, `archive:` or file ref is stable
+      as given; a `seed:<seq>` ref also carries its record's `source_ref` and text, since a
+      rebuild numbers records anew. A decision whose key cannot be built (an entity without a
+      name, a record without a `source_ref` or text) is refused and writes nothing.
+    - The export, `Store::export_decisions` and `paseka-garden decisions export STORE`, migrates
+      an existing store: in one unit of work, in the order decided, it writes an entry for each
+      owner merge of `merge_journal` not undone, each live row of `seed_marks`, each ref of
+      `forget_queue` other than `seed:` (one per ref, mark time and reason, `by` `owner`) and
+      each row of `bed_verdict`. An entry whose kind and payload the journal already holds is
+      counted as present, so a second run writes nothing; a decision without a buildable key is
+      counted and listed, never dropped. `Store::decisions` lists the journal in order.
+    - Not built: the rebuild that applies the journal again after an import, and the `answer`
+      entries. C7 is unchanged.
+
 ## Consequences
 
 - The garden decides nothing about names by itself: every merge follows a judge's `same`, and
   every merge and retraction it makes is listed and reversible.
 - A merge refused twice leaves its retractions in place, each reversible on its own; the pair is
   not offered again, as every judged pair.
-- C7 0.15.0 gains the two methods, an additive change. No schema change of the store.
+- C7 0.15.0 gains the two methods, an additive change. Schema 20 adds the decision journal.

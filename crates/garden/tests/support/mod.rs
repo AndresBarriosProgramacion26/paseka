@@ -1,7 +1,7 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
 //! lexical garden, the synthetic garden of the visibility rule with its space, source, viewer
 //! and membership builders, the entity, fact and candidate builders and the seedbed record
-//! writer.
+//! writer, and the synthetic garden of the decision journal with its decisions.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,8 +20,9 @@ use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Posted, Provenance, Sensitivity, Source,
     SourceKind, Space, TtlKind, Viewer, VisitAttrs,
 };
+use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
 use paseka_garden::rerank::NoReranker;
-use paseka_garden::store::Store;
+use paseka_garden::store::{ForgetRef, MergeOrigin, Merged, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::Clock;
 
@@ -359,4 +360,129 @@ pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
 /// The entity id `id`.
 pub(crate) fn entity_id(id: &str) -> EntityId {
     EntityId(id.into())
+}
+
+/// When the decisions of [`decide`] start; they are a second apart.
+pub(crate) const DECIDED: i64 = 1_900_000_000;
+
+/// The active place `name` of the bed, written by name at `at` from `import:places.md`.
+pub(crate) fn place(store: &mut Store, name: &str, at: i64) -> EntityId {
+    Bed::new(store)
+        .place(
+            &PlaceWrite {
+                place: PlaceRef::Name(name),
+                status: Status::Active,
+                source: "import:places.md",
+                osm_id: None,
+                location: None,
+            },
+            at,
+        )
+        .unwrap()
+        .id()
+        .clone()
+}
+
+/// The synthetic garden of the decision journal in `store`: the people Ada Example (`p-ada`,
+/// alias `Ada  E.`), Ada (`p-ada-2`), Bob (`p-bob`) and Bobby (`p-bobby`); the fact of Ada
+/// Example from `archive:7`; the places Sample Cafe, with `osm_id` `node/9000001`, and Sample
+/// Bakery; and the seedbed record `seed:1` of the owner saying Ada Example moved to Porto.
+pub(crate) fn journal_garden(store: &mut Store) {
+    for e in [
+        entity("p-ada", EntityKind::Person, "Ada Example", &["Ada  E."]),
+        entity("p-ada-2", EntityKind::Person, "Ada", &[]),
+        entity("p-bob", EntityKind::Person, "Bob", &[]),
+        entity("p-bobby", EntityKind::Person, "Bobby", &[]),
+    ] {
+        store.upsert_entity(&e).unwrap();
+    }
+    let mut archived = fact(
+        "f-archive",
+        "p-ada",
+        "Ada Example lives in Porto",
+        DECIDED - 100,
+        DECIDED - 100,
+    );
+    archived.provenance.source_ref = "archive:7".into();
+    store.insert_fact(&archived).unwrap();
+    let cafe = place(store, "Sample Cafe", DECIDED - 10);
+    let osm = Observation {
+        key: "osm_id",
+        value: "node/9000001",
+        checked_at: Some(DECIDED - 10),
+        source: "fixture-osm",
+        confidence: 1.0,
+    };
+    Bed::new(store).observe(&cafe, &osm, DECIDED - 10).unwrap();
+    place(store, "Sample Bakery", DECIDED - 10);
+    seed_record(
+        store,
+        &cand("Ada Example", "Ada Example moved to Porto"),
+        DECIDED - 10,
+    );
+}
+
+/// The place of [`journal_garden`] named `name`.
+pub(crate) fn journal_place(store: &Store, name: &str) -> EntityId {
+    store.find_entities(name).unwrap().pop().unwrap().id
+}
+
+/// The decisions on [`journal_garden`], a second apart from [`DECIDED`]: the night judge merges
+/// Bobby into Bob; the owner merges Ada into Ada Example, gives Sample Cafe the verdict `+1`
+/// over Sample Bakery from `chat:msg-1`, then forgets `archive:7` by the command `s1-t2` and
+/// `seed:1` by `s1-t3`. Returns the owner's merge.
+pub(crate) fn decide(store: &mut Store) -> Merged {
+    let night = MergeOrigin {
+        by: "night".into(),
+        judge: Some("judge-model merge-v1".into()),
+        reason: Some("one man under two names".into()),
+    };
+    store
+        .merge_entities(&entity_id("p-bobby"), &entity_id("p-bob"), &night, DECIDED)
+        .unwrap();
+    let merged = store
+        .merge_entities(
+            &entity_id("p-ada-2"),
+            &entity_id("p-ada"),
+            &MergeOrigin::new("owner"),
+            DECIDED + 1,
+        )
+        .unwrap();
+    let (cafe, bakery) = (
+        journal_place(store, "Sample Cafe"),
+        journal_place(store, "Sample Bakery"),
+    );
+    let verdict = VerdictWrite {
+        verdict: 1,
+        note: Some(" good soup "),
+        said_at: DECIDED - 60,
+        source_ref: "chat:msg-1",
+        better_than: Some(&bakery),
+    };
+    Bed::new(store)
+        .verdict(&cafe, &verdict, DECIDED + 2)
+        .unwrap();
+    store
+        .forget(
+            &[ForgetRef::Journal("archive:7".into())],
+            "not about Ada",
+            "s1-t2",
+            DECIDED + 3,
+        )
+        .unwrap();
+    store
+        .forget(&[ForgetRef::Seed(1)], "a wrong move", "s1-t3", DECIDED + 4)
+        .unwrap();
+    merged
+}
+
+/// Makes the store file at `path` one of version 19 that keeps its decisions but has no
+/// journal, running `sql` on it as well.
+pub(crate) fn before_the_journal(path: &Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(&format!(
+            "DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
+        ))
+        .unwrap();
 }

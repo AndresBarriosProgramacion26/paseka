@@ -8,6 +8,7 @@ use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::decisions::{DecisionKind, OWNER, record, verdict_payload};
 use crate::edge::{Edge, EdgeConfig, EdgeError, Named, free_id, one_edit_alike};
 use crate::model::{Attrs, Entity, EntityId, EntityKind, PlaceAttrs, UnixTime};
 use crate::places_search::haversine;
@@ -690,8 +691,8 @@ impl<'a> Bed<'a> {
         Ok(groomed)
     }
 
-    /// Appends a verdict about `place` written at `now`; a second write of its `source_ref`
-    /// writes nothing.
+    /// Appends a verdict about `place` written at `now`, with its entry of the owner's decision
+    /// journal; a second write of its `source_ref` writes nothing.
     ///
     /// # Errors
     ///
@@ -749,7 +750,15 @@ impl<'a> Bed<'a> {
                     now
                 ],
             )?;
-            Ok(Said::Written(s.conn().last_insert_rowid()))
+            let seq = s.conn().last_insert_rowid();
+            let stored = VerdictWrite {
+                note,
+                source_ref,
+                ..*v
+            };
+            let payload = verdict_payload(s.conn(), place, &stored)?;
+            record(s.conn(), now, OWNER, DecisionKind::PlaceVerdict, &payload)?;
+            Ok(Said::Written(seq))
         })
     }
 

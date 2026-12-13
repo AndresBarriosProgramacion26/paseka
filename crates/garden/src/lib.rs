@@ -15,6 +15,7 @@
 
 pub mod api;
 pub mod client;
+pub mod decisions;
 pub mod edge;
 pub mod embed;
 pub mod eval;

@@ -159,6 +159,21 @@ A refused place, attribute or verdict writes nothing: `add-candidate` and `verdi
 rehearse their writes like the import first. The secretary's use of the three commands, with examples:
 [`docs/runbooks/places-import.md`](../../docs/runbooks/places-import.md#single-places-from-the-command-line).
 
+## Decision journal
+
+```sh
+paseka-garden decisions export STORE
+```
+
+The garden keeps the owner's merges, unmerges, place verdicts and forgets in an append-only
+journal named by stable keys, written with each decision (ADR-0178 section 10). The command
+opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
+owner's decisions it already holds: the owner's merges not undone, the live forget marks and
+forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
+and `present` (entries the journal already held) per kind, and every decision without a
+stable key under `unkeyed` and `unkeyed_decisions`. A second run writes nothing. A missing
+store or a failure is an error, exit 1.
+
 ## Release and unit
 
 The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the
