@@ -96,13 +96,26 @@ secret exists; the garden's refusal screen still refuses a value that looks secr
 One C4G `turn` per batch, session or part on `night.route` (default `small`, the cheap alias of the
 example config), with `night.max_tokens` output tokens (default 8,192), no tools, no cache mode,
 within `night.timeout` seconds (default 600). The system prompt fixes a strict JSON answer: an
-object with exactly the keys of its stage, candidates with exactly `entity`, `kind`, `fact` and
-the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`), `ttl_kind`, `confidence`
-and, in stage c, `message`. A code fence around the object is accepted; anything else (no JSON,
-another key, a wrong type, an unknown kind, a ref or message number that is not in the request, a
-`max_tokens` stop) is malformed. A malformed answer is asked once more; a second malformed answer
-leaves the batch or session as it is: its records stay unprocessed, its session stays unsent, and
-the run goes on with the next. No record is marked done without an outcome.
+object with exactly the keys of its stage, candidates with exactly `entity`, `kind`, `fact`,
+`about` and the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`), `ttl_kind`,
+`confidence` and, in stage c, `message`. A code fence around the object is accepted; anything else
+(no JSON, another key, a wrong type, an unknown kind or `about`, a ref or message number that is
+not in the request, a `max_tokens` stop) is malformed. A malformed answer is asked once more; a
+second malformed answer leaves the batch or session as it is: its records stay unprocessed, its
+session stays unsent, and the run goes on with the next. No record is marked done without an
+outcome.
+
+`about` says whom or what the fact is about: `owner`, the owner themself; `person`, someone in
+the owner's life named by the entity; `world`, a place, item, event or other thing of the owner's
+life; `assistant`, the assistant's own operation (its servers, deployments, code changes, cards,
+jobs, tokens, credentials' expiry, disk and backups); `outsider`, a person or family the owner only
+discussed, helped with a document or read about, with no stated tie to the owner. Both prompts
+define the five values and say that a fact about someone else's relatives, age or plans is never
+written on the owner's entity. The screen is deterministic and lives in the one function that
+turns a candidate into a `propose` request for both stages: a candidate with `about` `assistant`
+or `outsider` never reaches `propose` or `seedbed_done`, nothing else about it is written, and the
+report's `total` line counts it in `screened_assistant` or `screened_outsider`. The garden screens
+no text (ADR-0156 section 0.1).
 
 A session malformed in three runs is given up: the cursor passes it and the report names it, so
 one bad session cannot hold a source back forever; its items stay in the archive.
