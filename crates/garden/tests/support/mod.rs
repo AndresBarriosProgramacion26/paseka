@@ -1,6 +1,7 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
-//! lexical garden, the synthetic garden of the visibility rule with its space, source, viewer
-//! and membership builders, the entity, fact and candidate builders and the seedbed record
+//! lexical garden, one C7 request and answer over a socket, the synthetic garden of the
+//! visibility rule with its space, source, viewer and membership builders and the garden of the
+//! read leak test over it, the entity, fact and candidate builders and the seedbed record
 //! writer, the synthetic garden of the decision journal with its decisions, the garden that
 //! keeps an owner with its bulk import through the night's path, and the gardens fed the same
 //! records that a rebuild from the archive compares, with the old one's decisions.
@@ -11,19 +12,25 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
+use paseka_garden::embed::HashEmbedder;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Posted, Provenance, Sensitivity, Source,
-    SourceKind, Space, TtlKind, Viewer, VisitAttrs,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Posted, Provenance,
+    Sensitivity, Source, SourceKind, Space, TtlKind, Viewer, VisitAttrs,
 };
 use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
 use paseka_garden::rerank::NoReranker;
+use paseka_garden::search::index_missing;
+use paseka_garden::serve::Server;
 use paseka_garden::store::{ForgetRef, MergeOrigin, Merged, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::Clock;
@@ -83,13 +90,61 @@ pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden 
 }
 
 /// The C7 garden over `store`, without an embedder or reranker.
-fn lexical(store: Store) -> Garden {
+pub(crate) fn lexical(store: Store) -> Garden {
     Garden::new(
         store,
         Hybrid::new(None, Box::new(NoReranker)),
         ApiConfig::default(),
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
+}
+
+/// Reads to the end of the connection; a reset after the answer also ends it.
+pub(crate) fn read_all(stream: &mut UnixStream) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return out,
+            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return out,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                panic!("read: no answer within the stream's timeout: {e}")
+            }
+            Err(e) => panic!("read: {e}"),
+        }
+    }
+}
+
+/// The status and body of one answer.
+pub(crate) fn parse(raw: &[u8]) -> (u16, Vec<u8>) {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&raw[..end]).unwrap();
+    assert!(head.contains("\r\nConnection: close"), "{head}");
+    let status = head["HTTP/1.1 ".len().."HTTP/1.1 ".len() + 3]
+        .parse()
+        .unwrap();
+    (status, raw[end + 4..].to_vec())
+}
+
+/// The bytes of a C7 request `POST <target>` with the JSON `body`.
+pub(crate) fn request(target: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "POST {target} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+/// What `server` answers on a socketpair whose client sent `sent`.
+pub(crate) fn served<C: Clock>(server: &mut Server<C>, sent: &[u8]) -> (u16, Vec<u8>) {
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    client.write_all(sent).unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    server.serve(stream);
+    parse(&read_all(&mut client))
 }
 
 /// The owner's name in [`owner_garden`].
@@ -285,6 +340,68 @@ pub(crate) fn visibility_garden() -> Store {
         ))
         .unwrap();
     store
+}
+
+/// When the garden of [`leak_garden`] is read: after every write of it.
+pub(crate) const LEAK_NOW: i64 = T0 + 40 * 3_600;
+
+/// The fake embedder of [`leak_garden`].
+pub(crate) fn leak_embedder() -> HashEmbedder {
+    HashEmbedder::new(256)
+}
+
+/// The curated document of the passage of [`leak_garden`].
+pub(crate) const LEAK_DOC: &str = "notes/servers.md#Admin";
+
+/// The C7 garden of the read leak test: [`visibility_garden`] with the fake embedder
+/// [`leak_embedder`] and every fact embedded, and besides:
+/// - `bob`, Bob's private chat with the bot, Bob in it from [`T0`], and `bob-said` about Bob,
+///   posted there an hour later;
+/// - Carol in `group` from [`T0`] + 8 h to [`T0`] + 15 h and again from [`T0`] + 25 h;
+/// - the owner's grants of `owner-said` to Carol and of the item `i-cake` to Bob;
+/// - `seed:1`, the section [`ADMIN_SECTION`] of [`LEAK_DOC`] processed into [`ADMIN_FACT`], a
+///   passage, and `seed:2`, the owner's unprocessed record that Bob sings in a choir.
+pub(crate) fn leak_garden() -> Garden {
+    let hour = 3_600;
+    let mut store = visibility_garden();
+    let (group, bob) = (space("group"), space("bob"));
+    member(&mut store, "p-bob", &bob, T0, None);
+    member(
+        &mut store,
+        "p-carol",
+        &group,
+        T0 + 8 * hour,
+        Some(T0 + 15 * hour),
+    );
+    member(&mut store, "p-carol", &group, T0 + 25 * hour, None);
+    let said = fact("bob-said", "p-bob", "Bob adopts a beagle", T0 + hour, T0);
+    store
+        .insert_sourced_fact(&said, &[posted("msg:bob-said", &bob, T0 + hour)])
+        .unwrap();
+    let owner_said = GrantTarget::Fact(FactId("owner-said".into()));
+    store.grant(&owner_said, &entity_id("p-carol"), T0).unwrap();
+    let cake = GrantTarget::Entity(entity_id("i-cake"));
+    store.grant(&cake, &entity_id("p-bob"), T0).unwrap();
+    let mut g = Garden::new(
+        store,
+        Hybrid::new(Some(Box::new(leak_embedder())), Box::new(NoReranker)),
+        ApiConfig::default(),
+        ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
+    );
+    let section = admin_section(LEAK_DOC);
+    let r = g
+        .garden_propose(&section, T0 + 35 * hour)
+        .unwrap()
+        .proposal_id;
+    lift_admin_fact(&mut g, &r, &section, T0 + 36 * hour);
+    let choir = c7::ProposeRequest {
+        source_ref: "msg:choir".into(),
+        ..cand("Bob", "Bob sings in a choir")
+    };
+    let seeded = g.garden_propose(&choir, T0 + 37 * hour).unwrap();
+    assert_eq!(seeded.status, c7::ProposalStatus::Seeded);
+    index_missing(g.store_mut(), &leak_embedder(), 64).unwrap();
+    g
 }
 
 /// A public entity without a domain or attributes.

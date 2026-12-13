@@ -585,6 +585,7 @@ fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
                 as_of: None,
                 private: None,
                 no_miss: Some(true),
+                view: None,
             },
             T0 + 2 * DAY,
         )

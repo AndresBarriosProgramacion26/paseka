@@ -87,6 +87,7 @@ fn search(q: &str, as_of: Option<f64>, private: bool) -> c7::SearchRequest {
         as_of,
         private: Some(private),
         no_miss: None,
+        view: None,
     }
 }
 
@@ -109,6 +110,7 @@ fn pointers(q: &str) -> c7::PointersRequest {
         k: None,
         as_of: None,
         private: None,
+        view: None,
     }
 }
 

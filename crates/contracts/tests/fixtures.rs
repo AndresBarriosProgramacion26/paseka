@@ -472,6 +472,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::ResolveRequest>("c7/valid/ResolveRequest.replace.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.basic.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.no_miss.json");
+    roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.view.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.judged_conflict.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.lexical_only.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.one.json");
@@ -485,6 +486,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SeedbedTakeRequest>("c7/valid/SeedbedTakeRequest.full.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.empty.json");
     roundtrip::<c::SeedbedTakeResponse>("c7/valid/SeedbedTakeResponse.two.json");
+    refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
 }
 
 #[test]

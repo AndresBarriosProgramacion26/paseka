@@ -260,8 +260,8 @@ until then this section is the agreed shape.
 
 #### Step 1 as built
 
-The garden's store (`crates/garden`, schema version 19) keeps three tables beside `facts`, and
-one check over them.
+The garden's store (`crates/garden`, schema version 19) keeps three tables beside `facts` and
+one check over them; C7 reads apply the check, and a test proves it.
 
 - Sources (`fact_sources`): one row per source of a fact version, with its `source_ref`, its
   `observed_at` and an optional space: the channel, the chat id and the time the message was
@@ -288,9 +288,23 @@ one check over them.
   when it is `Public` and either each of its sources has a space whose posted time falls inside
   one of that person's intervals in that space, or a grant names the fact or its entity for
   that person. A fact without sources is owner-only.
+- The view filter of section 7 (C7 0.19.0): `search` and `pointers` take an optional `view`, the
+  person's entity id, which the engine sets from the principal (section 11) and the garden trusts
+  from its caller on the socket; without it they read for the owner. The rule's SQL sits inside
+  every candidate query, the lexical one and the one over stored vectors, and the resident
+  matrix scores only the facts the view sees, read by one query, so a fact outside the view is
+  never a candidate and the top `k` are taken among visible facts. Seedbed records and passages
+  have no sources and reach no person. Every other C7 method is owner-only: its input is closed
+  and refuses a `view` as `invalid_request`.
+- The read part of the leak test (`crates/garden/tests/visibility.rs`): on a synthetic garden
+  with an owner-only fact, private chats, a group a person leaves and rejoins, a private and a
+  secret fact, a fact grant and an entity grant, a passage and an unprocessed record, `search`
+  (lexical and dense, now and as of a past time, with and without private facts) and `pointers`
+  return to each person, an unknown one among them, only facts `Store::visible` lets them see
+  and no record, and to the owner every fact and record; every other method refuses a
+  `view` and writes nothing.
 
-No C7 read applies the check: the view filter of section 7, the merge rule of section 6 and
-the leak test are not built.
+Only the merge rule of section 6 and the merge part of the leak test are not built.
 
 ## Consequences
 

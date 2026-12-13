@@ -68,6 +68,7 @@ impl GardenSearch {
             as_of: as_of.map(|at| unix(at.max(0))),
             private: Some(true),
             no_miss: None,
+            view: None,
         };
         let found = self
             .garden

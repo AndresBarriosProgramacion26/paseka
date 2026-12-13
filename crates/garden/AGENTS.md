@@ -58,7 +58,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   check of ADR-0181 sections 5 and 8: the owner sees every fact; a person sees a public fact
   whose every source was posted in a space during one of their membership intervals there
   (`Store::join_space`, `Store::leave_space`), or one an owner's `Store::grant` names, by
-  itself or by its entity. No C7 read applies it yet.
+  itself or by its entity. C7 `search` and `pointers` with a `view` read for its person: the
+  rule's SQL (`store::view`, the one copy of the predicate) sits inside every candidate query,
+  lexical and stored vectors, and the resident matrix scores only `Store::visible_facts`, so a
+  fact outside the view is never a candidate and the top `k` are taken among visible facts; no
+  seedbed record or passage reaches a person. Without a view they read for the owner. Every
+  other C7 method is the owner's: its closed input refuses a `view`.
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,

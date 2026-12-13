@@ -95,6 +95,7 @@ pub fn recall(garden: &garden::Client, prompt: &str) -> Result<Option<String>, g
         as_of: None,
         private: Some(true),
         no_miss: Some(true),
+        view: None,
     })?;
     Ok(render_recall(&found.facts))
 }

@@ -787,6 +787,7 @@ fn query_lists_the_seedbed_records_the_garden_finds_after_the_history_candidates
             as_of: None,
             private: Some(true),
             no_miss: Some(true),
+            view: None,
         }]
     );
     assert_eq!(history.fake.forgets(), []);

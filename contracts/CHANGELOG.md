@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.19.0
+- `SearchRequest` and `PointersRequest` gain the optional `view`, the new definition `View`
+  `{"person": "<entity id>"}` (additive, ADR-0181 section 7): the read returns only the facts
+  that person may see, filtered inside the store before ranking, and never a seedbed record or a
+  passage. Absent = the owner's view, as before. The engine sets it from the turn's principal,
+  never from the model. No other input gains it, so every other method stays the owner's and
+  refuses a `view` as `invalid_request`. No existing field changes meaning.
+
 ## C7 0.18.0
 - `Fact` gains the optional boolean `passage` (additive, ADR-0055 amendment of 2026-12-13): a
   passage of a curated document the night already processed, whose `fact_id` is the record's

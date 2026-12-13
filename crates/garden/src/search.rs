@@ -5,7 +5,9 @@
 //! an embedder the search is lexical only. Seedbed records, passages of curated documents among
 //! them, have no vectors and enter the fusion through the lexical ranking alone. Passive
 //! pointers (one line per entity, no text) are the hits of the same ranking that carry enough
-//! evidence from at least one source, passages left out; trivial prompts get none.
+//! evidence from at least one source, passages left out; trivial prompts get none. A search
+//! made for a person's view reads only the facts they see, inside the store's queries before
+//! ranking (ADR-0181 section 7).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -16,7 +18,7 @@ use std::thread;
 use crate::edge::{entity_kind, normalise, seed_ref};
 use crate::embed::{EmbedError, Embedder, dot};
 use crate::matrix::Matrix;
-use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
+use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime, Viewer};
 use crate::rerank::Reranker;
 use crate::store::{Indexed, SeedRecord, Store, StoreError};
 
@@ -46,6 +48,9 @@ pub struct SearchParams {
     /// archive item (`source_ref` starting with `archive:`); other evidence keeps 1. See
     /// [`HISTORY_WEIGHT`].
     pub history_weight: f32,
+    /// Whose view the candidates are read for (ADR-0181 section 7): a person's reads only the
+    /// facts they see and no seedbed record, inside the store's queries.
+    pub viewer: Viewer,
 }
 
 /// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03 and 2026-12-09). Measured on
@@ -94,7 +99,7 @@ impl SearchParams {
         Ok(())
     }
 
-    /// The default profile at time `now` on both axes.
+    /// The default profile at time `now` on both axes, for the owner.
     pub fn at(now: UnixTime) -> Self {
         Self {
             k: 3,
@@ -107,6 +112,7 @@ impl SearchParams {
             known_at: now,
             include_private: false,
             history_weight: HISTORY_WEIGHT,
+            viewer: Viewer::Owner,
         }
     }
 }
@@ -542,12 +548,13 @@ impl<'a> Searcher<'a> {
             query.to_owned()
         };
         let lexical = || {
-            self.store.lexical(
+            self.store.lexical_for(
                 &lexical_query,
                 p.candidates,
                 p.valid_at,
                 p.known_at,
                 p.include_private,
+                &p.viewer,
             )
         };
         let Some(e) = self.embedder.filter(|_| p.dense_weight > 0.0) else {
@@ -560,21 +567,41 @@ impl<'a> Searcher<'a> {
         let (lexical, q) = embed_alongside(e, &dense_query(query), lexical);
         let lexical = lexical?;
         let q = q?;
-        let resident = self.matrix.and_then(|m| {
-            m.nearest(
-                e.model_id(),
-                &q,
-                p.valid_at,
-                p.known_at,
-                p.include_private,
-                p.candidates,
-            )
-        });
-        let dense = match resident {
+        let dense = match self.resident(e.model_id(), &q, p)? {
             Some(scored) => scored,
             None => stored_nearest(self.store, e.model_id(), &q, p)?,
         };
         Ok(Candidates { lexical, dense })
+    }
+
+    /// The `p.candidates` rows of the resident matrix most like `q`, or `None` when it does not
+    /// answer for `model` at `p.known_at`. For a person it scores only the facts they see
+    /// ([`Store::visible_facts`]).
+    fn resident(
+        &self,
+        model: &str,
+        q: &[f32],
+        p: &SearchParams,
+    ) -> Result<Option<Vec<(FactId, f32)>>, StoreError> {
+        let Some(m) = self.matrix.filter(|m| m.is_of(model)) else {
+            return Ok(None);
+        };
+        Ok(match &p.viewer {
+            Viewer::Owner => m.nearest(
+                model,
+                q,
+                p.valid_at,
+                p.known_at,
+                p.include_private,
+                p.candidates,
+            ),
+            Viewer::Person(_) => {
+                let seen = self
+                    .store
+                    .visible_facts(&p.viewer, p.valid_at, p.known_at)?;
+                m.nearest_among(model, q, p.valid_at, p.known_at, &seen, p.candidates)
+            }
+        })
     }
 
     /// Best `p.k` facts and records for `query` by RRF of the dense and the lexical ranking, in
@@ -662,7 +689,7 @@ fn embed_alongside<T>(
 }
 
 /// The `p.candidates` stored vectors of `model` most like `q` among the facts that hold at the
-/// times of `p`, best first and ties by fact id.
+/// times of `p` and that its viewer sees, best first and ties by fact id.
 fn stored_nearest(
     store: &Store,
     model: &str,
@@ -670,7 +697,7 @@ fn stored_nearest(
     p: &SearchParams,
 ) -> Result<Vec<(FactId, f32)>, StoreError> {
     let mut scored: Vec<(FactId, f32)> = store
-        .vectors(model, p.valid_at, p.known_at, p.include_private)?
+        .vectors_for(model, p.valid_at, p.known_at, p.include_private, &p.viewer)?
         .into_iter()
         .map(|(id, v)| {
             let s = dot(q, &v);

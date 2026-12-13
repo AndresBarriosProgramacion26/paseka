@@ -67,7 +67,10 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
 `search` and `pointers` fuse a lexical ranking (SQLite FTS5 bm25 over the text, the entity's
 names, Russian stems and transliteration) with a dense ranking (bge-m3 int8 cosine) by RRF.
 Without the embedder (`health` answers `dense: off`) they are lexical; while its helper is down
-they answer lexical with `lexical_only: true`.
+they answer lexical with `lexical_only: true`. With a `view` they read for that person: only the
+facts the person may see by their sources, membership intervals and the owner's grants, filtered
+inside the store before ranking, and no seedbed record or passage (ADR-0181 section 7). Every
+other method is the owner's and refuses a `view`.
 
 The fusion is RRF with `rrf_k = 60`, dense weight 2 and lexical weight 1 (ADR-0045, amended
 2026-12-09). A fact or a record whose evidence is a history archive item (`source_ref` starting
@@ -216,8 +219,8 @@ ADR-0047 section 2.
 
 | Method | Does |
 |---|---|
-| `search` | full facts for a query, with `as_of`, `private` and `k` |
-| `pointers` | at most three pointer lines for a prompt |
+| `search` | full facts for a query, with `as_of`, `private`, `k` and `view` |
+| `pointers` | at most three pointer lines for a prompt, with `view` |
 | `propose` | a candidate into the seedbed: `seeded` with its ref `seed:<seq>` and `conflicts_with` when disputed, or `rejected` by the refusal screen; a repeat of a stored record answers that record |
 | `digest` | the items waiting for the owner |
 | `resolve` | the owner's decision on a digest item |

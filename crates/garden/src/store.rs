@@ -514,6 +514,7 @@ BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
 /// A public fact over alias `f` that the person `:viewer` may see: every one of its sources
 /// was posted in a space while they were a member of it, or a grant names the fact or its
 /// entity for them (ADR-0181 sections 5 and 8). Intervals are half-open, `[joined_at, left_at)`.
+/// Queries read it through [`view`].
 const SEEN_BY: &str = "f.sensitivity = 'public' AND (
     (EXISTS (SELECT 1 FROM fact_sources s WHERE s.fact = f.id)
      AND NOT EXISTS (
@@ -525,6 +526,54 @@ const SEEN_BY: &str = "f.sensitivity = 'public' AND (
     OR EXISTS (
         SELECT 1 FROM grants g
         WHERE g.person = :viewer AND (g.fact = f.id OR g.entity = f.entity)))";
+
+/// The SQL of a query made for one viewer, whose one parameter is `param`.
+struct View<'a> {
+    /// The facts over alias `f` the viewer sees: every fact for the owner, [`SEEN_BY`] for a
+    /// person.
+    facts: String,
+    /// True only for the owner: seedbed records and passages have no sources, so no person sees
+    /// them.
+    owner: String,
+    /// The person's entity id, `NULL` for the owner.
+    param: Option<&'a str>,
+}
+
+/// The [`View`] of `viewer` with its parameter at `?slot`.
+fn view(viewer: &Viewer, slot: u8) -> View<'_> {
+    let at = format!("?{slot}");
+    let owner = format!("{at} IS NULL");
+    match viewer {
+        Viewer::Owner => View {
+            facts: owner.clone(),
+            owner,
+            param: None,
+        },
+        Viewer::Person(person) => View {
+            facts: SEEN_BY.replace(":viewer", &at),
+            owner,
+            param: Some(person.0.as_str()),
+        },
+    }
+}
+
+/// Which rows a candidate query reads.
+enum Over<'a> {
+    /// The facts `viewer` sees, private ones only with `private`, and for the owner the records.
+    All { viewer: &'a Viewer, private: bool },
+    /// The facts about one entity, private ones included, for the owner; no record.
+    Entity(&'a EntityId),
+}
+
+impl Over<'_> {
+    /// The query's `include_private`, its entity and its [`View`] at `?slot`.
+    fn split(&self, slot: u8) -> (bool, Option<&str>, View<'_>) {
+        match self {
+            Self::All { viewer, private } => (*private, None, view(viewer, slot)),
+            Self::Entity(e) => (true, Some(e.0.as_str()), view(&Viewer::Owner, slot)),
+        }
+    }
+}
 
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
 /// same text this often will do it again, and each crash costs a restart.
@@ -2043,15 +2092,32 @@ impl Store {
     /// [`StoreError::NotFound`] for an unknown fact; SQLite errors.
     pub fn visible(&self, id: &FactId, viewer: &Viewer) -> Result<bool, StoreError> {
         known_fact(&self.conn, id)?;
-        let Viewer::Person(person) = viewer else {
-            return Ok(true);
-        };
-        let sql = format!("SELECT {SEEN_BY} FROM facts f WHERE f.id = :id");
-        Ok(self.conn.query_row(
-            &sql,
-            rusqlite::named_params! {":id": id.0, ":viewer": person.0},
-            |r| r.get(0),
-        )?)
+        let view = view(viewer, 2);
+        let sql = format!("SELECT {} FROM facts f WHERE f.id = ?1", view.facts);
+        Ok(self
+            .conn
+            .query_row(&sql, params![id.0, view.param], |r| r.get(0))?)
+    }
+
+    /// The facts that hold at (`valid_at`, `known_at`) that `viewer` sees ([`Store::visible`]),
+    /// in one query.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn visible_facts(
+        &self,
+        viewer: &Viewer,
+        valid_at: UnixTime,
+        known_at: UnixTime,
+    ) -> Result<HashSet<FactId>, StoreError> {
+        let view = view(viewer, 3);
+        let sql = format!("SELECT f.id FROM facts f WHERE {HOLDS} AND {}", view.facts);
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params![valid_at, known_at, view.param], |r| {
+            r.get::<_, String>(0).map(FactId)
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// FTS5 search over fact text and the entity's name and aliases, and over seedbed records,
@@ -2073,7 +2139,29 @@ impl Store {
         known_at: UnixTime,
         include_private: bool,
     ) -> Result<Vec<(Indexed, f32)>, StoreError> {
-        self.lexical_where(q, k, valid_at, known_at, include_private, None)
+        self.lexical_for(q, k, valid_at, known_at, include_private, &Viewer::Owner)
+    }
+
+    /// [`Store::lexical`] made for `viewer`: for a person, only the facts they see
+    /// ([`Store::visible`]) and no seedbed record, filtered in the query before the best `k`.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn lexical_for(
+        &self,
+        q: &str,
+        k: usize,
+        valid_at: UnixTime,
+        known_at: UnixTime,
+        include_private: bool,
+        viewer: &Viewer,
+    ) -> Result<Vec<(Indexed, f32)>, StoreError> {
+        let over = Over::All {
+            viewer,
+            private: include_private,
+        };
+        self.lexical_where(q, k, valid_at, known_at, &over)
     }
 
     /// [`Store::lexical`] over the facts about `e` only, private ones included; no records.
@@ -2089,7 +2177,7 @@ impl Store {
         valid_at: UnixTime,
         known_at: UnixTime,
     ) -> Result<Vec<(FactId, f32)>, StoreError> {
-        let hits = self.lexical_where(q, k, valid_at, known_at, true, Some(e))?;
+        let hits = self.lexical_where(q, k, valid_at, known_at, &Over::Entity(e))?;
         hits.into_iter()
             .map(|(hit, score)| match hit {
                 Indexed::Fact(id) => Ok((id, score)),
@@ -2107,28 +2195,38 @@ impl Store {
         k: usize,
         valid_at: UnixTime,
         known_at: UnixTime,
-        include_private: bool,
-        entity: Option<&EntityId>,
+        over: &Over<'_>,
     ) -> Result<Vec<(Indexed, f32)>, StoreError> {
         let Some(expr) = match_expression(q) else {
             return Ok(Vec::new());
         };
         let k = i64::try_from(k).unwrap_or(i64::MAX);
+        let (include_private, entity, view) = over.split(7);
         let sql = format!(
             "SELECT f.id, s.seq, bm25(fact_fts, {COLUMN_WEIGHTS}) AS rank FROM fact_fts
              LEFT JOIN facts f ON f.seq = fact_fts.rowid
              LEFT JOIN seedbed s ON s.seq = -fact_fts.rowid
              WHERE fact_fts MATCH ?4
-               AND ((f.seq IS NOT NULL AND {HOLDS} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6))
-                 OR (?6 IS NULL AND s.seq IS NOT NULL AND {SEED_VISIBLE} AND {SEED_KEPT}
-                     AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document}))))
+               AND ((f.seq IS NOT NULL AND {HOLDS} AND {VISIBLE} AND (?6 IS NULL OR f.entity = ?6)
+                     AND {facts})
+                 OR (?6 IS NULL AND {owner} AND s.seq IS NOT NULL AND {SEED_VISIBLE}
+                     AND {SEED_KEPT} AND ({SEED_HOLDS} OR ({SEED_PROCESSED} AND {document}))))
              ORDER BY rank, fact_fts.rowid LIMIT ?5",
+            facts = view.facts,
+            owner = view.owner,
             document = document_record(),
         );
-        let entity = entity.map(|e| e.0.as_str());
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(
-            params![valid_at, known_at, include_private, expr, k, entity],
+            params![
+                valid_at,
+                known_at,
+                include_private,
+                expr,
+                k,
+                entity,
+                view.param
+            ],
             |r| {
                 #[allow(clippy::cast_possible_truncation)]
                 let score = -r.get::<_, f64>(2)? as f32;
@@ -2699,7 +2797,28 @@ impl Store {
         known_at: UnixTime,
         include_private: bool,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
-        self.vectors_where(model, valid_at, known_at, include_private, None)
+        self.vectors_for(model, valid_at, known_at, include_private, &Viewer::Owner)
+    }
+
+    /// [`Store::vectors`] made for `viewer`: for a person, only of the facts they see
+    /// ([`Store::visible`]), filtered in the query.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable blob.
+    pub fn vectors_for(
+        &self,
+        model: &str,
+        valid_at: UnixTime,
+        known_at: UnixTime,
+        include_private: bool,
+        viewer: &Viewer,
+    ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
+        let over = Over::All {
+            viewer,
+            private: include_private,
+        };
+        self.vectors_where(model, valid_at, known_at, &over)
     }
 
     /// [`Store::vectors`] of the facts about `e` only, private ones included.
@@ -2714,7 +2833,7 @@ impl Store {
         valid_at: UnixTime,
         known_at: UnixTime,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
-        self.vectors_where(model, valid_at, known_at, true, Some(e))
+        self.vectors_where(model, valid_at, known_at, &Over::Entity(e))
     }
 
     fn vectors_where(
@@ -2722,18 +2841,26 @@ impl Store {
         model: &str,
         valid_at: UnixTime,
         known_at: UnixTime,
-        include_private: bool,
-        entity: Option<&EntityId>,
+        over: &Over<'_>,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
+        let (include_private, entity, view) = over.split(6);
         let sql = format!(
             "SELECT f.id, v.v FROM fact_vectors v JOIN facts f ON f.seq = v.fact
              WHERE v.model = ?4 AND {HOLDS} AND {VISIBLE} AND (?5 IS NULL OR f.entity = ?5)
-             ORDER BY f.seq"
+               AND {facts}
+             ORDER BY f.seq",
+            facts = view.facts,
         );
-        let entity = entity.map(|e| e.0.as_str());
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(
-            params![valid_at, known_at, include_private, model, entity],
+            params![
+                valid_at,
+                known_at,
+                include_private,
+                model,
+                entity,
+                view.param
+            ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
         )?;
         rows.map(|r| {
