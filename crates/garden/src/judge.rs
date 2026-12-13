@@ -10,7 +10,7 @@ use std::fmt;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank};
-use crate::model::{Entity, EntityId, Fact, FactId, UnixTime};
+use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
 use crate::store::{Store, StoreError};
 use crate::wire::c7;
@@ -452,10 +452,20 @@ impl Applied {
     }
 }
 
-/// The supersede rule (ADR-0096 section 2): whether `new` wins over `old` by the higher
+/// The supersede rule of a judge's verdict (ADR-0096 section 2): `new` wins over an `old` it
+/// [`outranks`], and a later dated `new` from a trusted source (rank at least `raw`) wins over an
+/// open-ended `old` whatever its rank, since a present-tense statement goes stale.
+fn supersedes(new: &Fact, old: &Fact) -> bool {
+    outranks(new, old)
+        || (source_rank(new.provenance.kind) >= source_rank(SourceKind::Raw)
+            && new.valid_from > old.valid_from
+            && old.valid_to.is_none())
+}
+
+/// The rank order of facts (ADR-0046 section 2): whether `new` wins over `old` by the higher
 /// [`source_rank`], then the later `valid_from`, then the later `recorded_at`; a full tie goes to
 /// `new`.
-pub(crate) fn supersedes(new: &Fact, old: &Fact) -> bool {
+pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
     (
         source_rank(new.provenance.kind),
         new.valid_from,

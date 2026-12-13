@@ -743,7 +743,7 @@ fn survivor_last(
 }
 
 /// Settles every clash of current facts of `from` and `into` ([`Store::merge_clashes`]) at
-/// `now`: the loser by [`judge::supersedes`], the fact of `into` winning a full tie, is
+/// `now`: the loser by [`judge::outranks`], the fact of `into` winning a full tie, is
 /// retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a pair with a fact an
 /// earlier one retracted is skipped. Returns the retracted ids.
 fn settle(
@@ -759,7 +759,7 @@ fn settle(
     let mut edge = Edge::new(store, config);
     let mut retracted = Vec::new();
     for (moving, staying) in clashes {
-        let (winner, loser) = if judge::supersedes(&staying, &moving) {
+        let (winner, loser) = if judge::outranks(&staying, &moving) {
             (staying, moving)
         } else {
             (moving, staying)
