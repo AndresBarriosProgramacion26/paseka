@@ -6,6 +6,7 @@
 # WAL) names it in a drop-in ReadWritePaths=, as paseka-hive-mcp.service does.
 [Unit]
 Description=paseka dashboard and clients' API
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -16,6 +17,7 @@ Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 Environment=PASEKA_API_STATE=%S/paseka/api
 ExecStart=%h/.local/bin/paseka-api serve
 Restart=on-failure
+RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s

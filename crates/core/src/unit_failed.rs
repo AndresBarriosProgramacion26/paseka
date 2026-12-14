@@ -26,6 +26,8 @@ const MAX_UNIT: usize = 255;
 const MAX_RESULT: usize = 32;
 const HOSTNAME_FILE: &str = "/proc/sys/kernel/hostname";
 const JOURNALCTL: &str = "journalctl";
+/// The start of the event's journal when the unit's journal could not be read; the reason follows.
+const UNREAD: &str = "the journal could not be read: ";
 const DAY_SECONDS: i64 = 86_400;
 
 /// A failed unit and the manager's result for it, both checked.
@@ -50,10 +52,9 @@ impl<'a> Failed<'a> {
     /// answers the event's id.
     ///
     /// # Errors
-    /// One line: the journal or the host name cannot be read, or the inbox cannot be reached or
-    /// refuses.
+    /// One line: the host name cannot be read, or the inbox cannot be reached or refuses.
     pub fn publish(&self, root: &Path, socket: &Path) -> Result<String, String> {
-        let journal = journal(self.unit)?;
+        let journal = journal(self.unit);
         let host = fs::read_to_string(HOSTNAME_FILE)
             .map_err(|e| format!("{HOSTNAME_FILE}: {e}"))?
             .trim()
@@ -134,8 +135,9 @@ pub fn tail(journal: &str) -> &str {
     &text[start..]
 }
 
-/// The [`tail`] of the user journal of `unit`, read through `journalctl` on `PATH`.
-fn journal(unit: &str) -> Result<String, String> {
+/// The [`tail`] of the user journal of `unit`, read through `journalctl` on `PATH`, or, when
+/// that fails, the [`tail`] of one line saying why.
+fn journal(unit: &str) -> String {
     let args = [
         "--user".to_owned(),
         format!("--unit={unit}"),
@@ -143,10 +145,10 @@ fn journal(unit: &str) -> Result<String, String> {
         "--no-pager".to_owned(),
         "--output=short-iso".to_owned(),
     ];
-    let out = command(Path::new(JOURNALCTL), &args, None, None, COMMAND_TIMEOUT)
-        .and_then(success)
-        .map_err(|e| format!("journal of {unit}: {e}"))?;
-    Ok(tail(&out).to_owned())
+    match command(Path::new(JOURNALCTL), &args, None, None, COMMAND_TIMEOUT).and_then(success) {
+        Ok(out) => tail(&out).to_owned(),
+        Err(reason) => tail(&format!("{UNREAD}{reason}")).to_owned(),
+    }
 }
 
 /// The payload: a JSON object with `unit`, `host`, `result` and `journal`.
