@@ -569,6 +569,34 @@ fn failing_store_answers_store_failed() {
     );
 }
 
+/// A method whose store stays locked by another connection past its busy timeout answers
+/// `503 Service Unavailable` with code `busy`.
+#[test]
+fn a_store_another_connection_holds_answers_busy() {
+    let scratch = Scratch::new();
+    let own = rustix::process::geteuid().as_raw();
+    let garden = open(&settings(&scratch.store()), None).unwrap();
+    garden.store().conn().busy_timeout(Duration::ZERO).unwrap();
+    let holder = Store::open(&scratch.store()).unwrap();
+    holder.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut server = Server::new(garden, own, TIMEOUT, Arc::new(Wake::default()), SystemClock);
+    let body = owner_fact("Cleo Placeholder", "Cleo Placeholder grows tomatoes.").to_string();
+    let (mut client, stream) = UnixStream::pair().unwrap();
+    client
+        .write_all(&request("/v1/propose", body.as_bytes()))
+        .unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    server.serve(stream);
+    let raw = read_all(&mut client).unwrap();
+    assert!(
+        raw.starts_with(b"HTTP/1.1 503 Service Unavailable\r\n"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert_eq!(refused(parse(&raw).unwrap()), (503, c7::ErrorCode::Busy));
+    holder.conn().execute_batch("ROLLBACK").unwrap();
+}
+
 #[test]
 fn a_propose_the_store_rolls_back_is_counted_in_health_and_named_on_stderr() {
     let scratch = Scratch::new();

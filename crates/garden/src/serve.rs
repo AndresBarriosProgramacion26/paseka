@@ -1287,6 +1287,11 @@ fn failure(e: &ApiError) -> Reply {
         )
         | ApiError::Invalid(_)
         | ApiError::Refused(_) => ErrorCode::InvalidRequest,
+        ApiError::Store(_) | ApiError::Edge(_) | ApiError::Search(_)
+            if e.class() == "sqlite_busy" =>
+        {
+            ErrorCode::Busy
+        }
         ApiError::Store(_) | ApiError::Edge(_) | ApiError::Search(_) => ErrorCode::StoreFailed,
     };
     error(code, &e.to_string())
@@ -1301,6 +1306,7 @@ fn error(code: ErrorCode, message: &str) -> Reply {
         ErrorCode::ReplacementRefused => 409,
         ErrorCode::TooLarge => 413,
         ErrorCode::StoreFailed => 500,
+        ErrorCode::Busy => 503,
     };
     let body = format!(
         "{{\"code\":\"{}\",\"message\":{}}}",
@@ -1318,6 +1324,7 @@ fn response(status: u16, body: &[u8]) -> Vec<u8> {
         404 => "Not Found",
         409 => "Conflict",
         413 => "Content Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let mut out = format!(
