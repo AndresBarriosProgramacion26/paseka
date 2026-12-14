@@ -114,8 +114,9 @@ define the five values and say that a fact about someone else's relatives, age o
 written on the owner's entity. The screen is deterministic and lives in the one function that
 turns a candidate into a `propose` request for both stages: a candidate with `about` `assistant`
 or `outsider` never reaches `propose` or `seedbed_done`, nothing else about it is written, and the
-report's `total` line counts it in `screened_assistant` or `screened_outsider`. The garden screens
-no text (ADR-0156 section 0.1).
+report's `total` line counts it in `screened_assistant` or `screened_outsider`. The same function
+proposes a candidate with `about` `owner` on the entity of id `owner` as a person, whatever entity
+name and kind the model gave it (C7 0.21.0). The garden screens no text (ADR-0156 section 0.1).
 
 A session malformed in three runs is given up: the cursor passes it and the report names it, so
 one bad session cannot hold a source back forever; its items stay in the archive.

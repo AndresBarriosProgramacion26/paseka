@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.21.0
+- `ProposeRequest.entity` documents the id `owner` (additive, ADR-0046 section 2): the night
+  proposes every fact about the owner on entity `owner` as a person, whatever name the model
+  gave it; a garden without `[garden.owner]` creates that entity on first use, named `owner`.
+  No field, type or validation changes.
+
 ## C7 0.20.0
 - `ErrorCode` gains `busy`, HTTP 503 (additive, ADR-0047 section 2): any method whose store
   stayed locked by another connection past its busy timeout (SQLite busy or locked) answers it

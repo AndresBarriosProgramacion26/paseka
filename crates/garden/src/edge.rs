@@ -1731,7 +1731,7 @@ pub(crate) fn one_edit_alike(a: &[char], b: &[char]) -> bool {
 
 /// Whether `name` is the name or an alias of `e` on one of the levels of [`Edge::name`]: equal
 /// after `norm`, an equal [`translit::key`], or keys one edit apart ([`one_edit_alike`]).
-fn names_alike(e: &Entity, name: &str) -> bool {
+pub(crate) fn names_alike(e: &Entity, name: &str) -> bool {
     let names = || std::iter::once(&e.name).chain(&e.aliases);
     let want = norm(name);
     if names().any(|n| norm(n) == want) {

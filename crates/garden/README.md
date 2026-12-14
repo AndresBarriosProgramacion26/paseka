@@ -194,6 +194,26 @@ entry (its id, kind and reason), exit 0. An entry whose effect already holds is 
 second run applies nothing; one naming what `NEW_STORE` does not hold yet is `pending` until a
 later import brings it in. A store failure exits 1; bad arguments or a missing store exit 2.
 
+## Owner's namesakes
+
+```sh
+paseka-garden owner namesakes STORE [--apply] [--max-facts N]
+```
+
+The night proposes every fact about the owner on the entity `owner`. A garden filled before that
+may hold many people named like the owner, each with a fact or two. The command lists them: the
+live entities of kind person, other than `owner`, whose name or an alias is alike (equal, an
+equal transliteration, or one edit apart) the name or an alias of `owner`, which
+`[garden.owner]` sets. A dry run, the default, changes nothing. `--apply` merges into `owner`
+each one with at most `N` current facts (default 1), one row of the merge journal each, which
+C7 `merge_undo` reverses; a larger namesake may be another person and is left. A merge the store
+refuses, such as one that would clash on a single-valued attribute, is reported and skipped.
+Stop the daemon before `--apply`. It prints
+`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>` and one line per namesake,
+`<id> facts <n>` with `mergeable`, `over_bound`, `merged <merge id>` or `refused <reason>`, exit 0.
+A store failure, a store without `owner` included, exits 1; bad arguments or a missing store
+exit 2.
+
 ## Release and unit
 
 The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the

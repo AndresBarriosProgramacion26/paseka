@@ -300,7 +300,7 @@
         },
         "entity": {
           "type": "string",
-          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. Absent: the edge refuses the candidate as `invalid` when it decides it."
+          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. The id `owner` is the owner's entity, which the night names for every fact about the owner; a garden that keeps none creates it on first use, named `owner`. Absent: the edge refuses the candidate as `invalid` when it decides it."
         },
         "source_ref": {
           "type": "string",
