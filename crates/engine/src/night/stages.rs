@@ -7,8 +7,10 @@
 //! same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
 
 mod merge;
+mod tally;
 
 pub use merge::{Pass, PassTotals, merge_pass};
+pub use tally::{Reach, Skip, SourceCounts};
 
 use std::borrow::Cow;
 use std::io::Write;
@@ -24,7 +26,7 @@ use crate::night::extract::{
     Reply, SEED_SYSTEM, Seed,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
-use crate::night::render::{self, Part};
+use crate::night::render::{self, Part, Session};
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
 use crate::night::state::{self, Cursor, Report, Source};
 use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
@@ -223,6 +225,9 @@ pub struct Totals {
     /// Why that pull failed, with the archive's `sync_error`; stage c then read the archive as it
     /// was.
     pub pull_error: Option<String>,
+    /// Stage c's counts of every configured source, in configuration order; empty when stage c
+    /// is not selected.
+    pub sources: Vec<SourceCounts>,
 }
 
 impl Totals {
@@ -285,6 +290,9 @@ impl Totals {
             line.push_str("; archive pull failed: ");
             line.push_str(why);
         }
+        for source in &self.sources {
+            line.push_str(&source.segment());
+        }
         line
     }
 
@@ -337,6 +345,7 @@ impl Totals {
         total["repeated"] = self.repeated.into();
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
+        total["sources"] = Value::Array(self.sources.iter().map(SourceCounts::json).collect());
         total
     }
 }
@@ -519,7 +528,19 @@ impl<'a> Night<'a> {
             spender: Spender::Extraction,
             judge_stats: JudgeCounts::default(),
             judge_model: None,
-            totals: Totals::default(),
+            totals: Totals {
+                sources: if options.stages.contains(&Stage::History) {
+                    settings
+                        .sources
+                        .iter()
+                        .map(String::as_str)
+                        .map(SourceCounts::new)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                ..Totals::default()
+            },
             report: None,
             state: settings.state.clone(),
             started: crate::journal::unix_now(),
@@ -1269,9 +1290,13 @@ impl Night<'_> {
         }
     }
 
-    fn parts(&self, source: &str, entries: &[Listed]) -> Vec<Part> {
+    fn sessions(&self, entries: &[Listed]) -> Vec<Session> {
         let s = self.settings;
         render::group(entries, &s.separator, &s.roles, s.message_chars)
+    }
+
+    fn parts(&self, source: &str, sessions: &[Session]) -> Vec<Part> {
+        sessions
             .iter()
             .flat_map(|session| render::parts(source, session, self.transcript_budget()))
             .collect()
@@ -1338,69 +1363,119 @@ impl Night<'_> {
         cursor: &mut Cursor,
         save: &dyn Fn(&Cursor) -> Result<(), Fail>,
     ) -> Result<Stop, Fail> {
-        for source in self.settings.sources.clone() {
-            // A snapshot: the cursor drops each key once it is done or given up.
-            for retry in cursor.source(&source).retry.clone() {
-                let entries = self.window(archive, &source, retry.after, Some(retry.end))?;
-                let parts = self.parts(&source, &entries);
-                for (key, failures) in &retry.failed {
-                    // A key no longer in its window (its entries were deleted) is dropped.
-                    let done = match parts.iter().find(|p| &p.key == key) {
-                        Some(part) => {
-                            match self.attempt(garden, archive, &source, part, *failures)? {
-                                Ok(done) => done,
-                                Err(stop) => return Ok(stop),
-                            }
-                        }
-                        None => true,
-                    };
-                    let given_up = !done && failures + 1 >= GIVE_UP_AFTER;
-                    self.totals.given_up += u64::from(given_up);
-                    cursor
-                        .source(&source)
-                        .retried(retry.end, key, done || given_up);
-                    save(cursor)?;
-                }
+        for at in 0..self.settings.sources.len() {
+            // Stopped until the walk reads the source to its end.
+            self.totals.sources[at].reach = Reach::Stopped;
+            if let Some(stop) = self.retries(garden, archive, cursor, save, at)? {
+                return Ok(stop);
             }
-            loop {
-                let st = cursor.source(&source).clone();
-                let entries = self.window(archive, &source, st.after, st.window_end)?;
-                let Some(last) = entries.last().map(|e| e.seq) else {
-                    if st.window_end.is_some() {
-                        cursor.source(&source).close();
-                        save(cursor)?;
-                    }
-                    break;
-                };
-                if st.window_end.is_none() {
-                    cursor.source(&source).open(last);
-                    save(cursor)?;
-                }
-                for part in &self.parts(&source, &entries) {
-                    if cursor.source(&source).is_done(&part.key) {
-                        continue;
-                    }
-                    let failures = cursor.source(&source).failures(&part.key);
-                    let done = match self.attempt(garden, archive, &source, part, failures)? {
+            if let Some(stop) = self.windows(garden, archive, cursor, save, at)? {
+                return Ok(stop);
+            }
+            self.totals.sources[at].reach = Reach::Walked;
+        }
+        Ok(Stop::Done)
+    }
+
+    /// Tries again the failed sessions and parts of the closed windows of source `at`; the stop
+    /// when the session limit or the budget ends the run first.
+    fn retries(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        cursor: &mut Cursor,
+        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
+        at: usize,
+    ) -> Result<Option<Stop>, Fail> {
+        let settings = self.settings;
+        let source = &settings.sources[at];
+        // A snapshot: the cursor drops each key once it is done or given up.
+        for retry in cursor.source(source).retry.clone() {
+            let entries = self.window(archive, source, retry.after, Some(retry.end))?;
+            let parts = self.parts(source, &self.sessions(&entries));
+            // A key no longer in its window (its entries were deleted) has no part and is dropped.
+            let tried: Vec<_> = retry
+                .failed
+                .iter()
+                .map(|(key, failures)| (key, *failures, parts.iter().find(|p| &p.key == key)))
+                .collect();
+            for part in tried.iter().filter_map(|t| t.2) {
+                self.totals.sources[at].pending(part);
+            }
+            for (key, failures, part) in tried {
+                let done = match part {
+                    Some(part) => match self.attempt(garden, archive, source, part, failures)? {
                         Ok(done) => done,
-                        Err(stop) => return Ok(stop),
-                    };
-                    let st = cursor.source(&source);
-                    if done {
-                        st.done.push(part.key.clone());
-                    } else if st.fail(&part.key) >= GIVE_UP_AFTER {
-                        st.done.push(part.key.clone());
-                        self.totals.given_up += 1;
-                    }
-                    save(cursor)?;
+                        Err(stop) => return Ok(Some(stop)),
+                    },
+                    None => true,
+                };
+                let given_up = !done && failures + 1 >= GIVE_UP_AFTER;
+                self.totals.given_up += u64::from(given_up);
+                if let Some(part) = part {
+                    self.totals.sources[at].settle(part, outcome(done, given_up));
                 }
-                // Every part of the window was tried in this run: the failed ones move to the
-                // retries of the next run.
-                cursor.source(&source).close();
+                cursor
+                    .source(source)
+                    .retried(retry.end, key, done || given_up);
                 save(cursor)?;
             }
         }
-        Ok(Stop::Done)
+        Ok(None)
+    }
+
+    /// Walks the windows of source `at` after its cursor; the stop when the session limit or the
+    /// budget ends the run first.
+    fn windows(
+        &mut self,
+        garden: &Garden,
+        archive: &Archive,
+        cursor: &mut Cursor,
+        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
+        at: usize,
+    ) -> Result<Option<Stop>, Fail> {
+        let settings = self.settings;
+        let source = &settings.sources[at];
+        loop {
+            let st = cursor.source(source).clone();
+            let entries = self.window(archive, source, st.after, st.window_end)?;
+            let Some(last) = entries.last().map(|e| e.seq) else {
+                if st.window_end.is_some() {
+                    cursor.source(source).close();
+                    save(cursor)?;
+                }
+                return Ok(None);
+            };
+            if st.window_end.is_none() {
+                cursor.source(source).open(last);
+                save(cursor)?;
+            }
+            let sessions = self.sessions(&entries);
+            let parts = self.parts(source, &sessions);
+            self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
+            for part in &parts {
+                if cursor.source(source).is_done(&part.key) {
+                    continue;
+                }
+                let failures = cursor.source(source).failures(&part.key);
+                let done = match self.attempt(garden, archive, source, part, failures)? {
+                    Ok(done) => done,
+                    Err(stop) => return Ok(Some(stop)),
+                };
+                let st = cursor.source(source);
+                let given_up = !done && st.fail(&part.key) >= GIVE_UP_AFTER;
+                if done || given_up {
+                    st.done.push(part.key.clone());
+                }
+                self.totals.given_up += u64::from(given_up);
+                self.totals.sources[at].settle(part, outcome(done, given_up));
+                save(cursor)?;
+            }
+            // Every part of the window was tried in this run: the failed ones move to the
+            // retries of the next run.
+            cursor.source(source).close();
+            save(cursor)?;
+        }
     }
 
     /// Sends `part`: whether it is done, or the stop when the session limit or the budget ends
@@ -1579,14 +1654,22 @@ impl Night<'_> {
             None => Cursor::default(),
         };
         let limit = self.options.limit_sessions.unwrap_or(u64::MAX);
-        'sources: for source in &self.settings.sources {
+        let settings = self.settings;
+        'sources: for (at, source) in settings.sources.iter().enumerate() {
+            // Stopped until the walk reads the source to its end.
+            self.totals.sources[at].reach = Reach::Stopped;
             let mut st = cursor.get(source).cloned().unwrap_or_default();
             for retry in &st.retry {
                 let entries = self.window(&archive, source, retry.after, Some(retry.end))?;
-                for part in self.parts(source, &entries) {
-                    if !retry.failed.iter().any(|(k, _)| *k == part.key) {
-                        continue;
-                    }
+                let parts: Vec<Part> = self
+                    .parts(source, &self.sessions(&entries))
+                    .into_iter()
+                    .filter(|p| retry.failed.iter().any(|(k, _)| *k == p.key))
+                    .collect();
+                for part in &parts {
+                    self.totals.sources[at].pending(part);
+                }
+                for part in &parts {
                     if estimate.sessions >= limit {
                         break 'sources;
                     }
@@ -1594,6 +1677,7 @@ impl Night<'_> {
                     estimate.waiting += 1;
                     estimate.messages += part.messages.len() as u64;
                     self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
+                    self.totals.sources[at].settle(part, None);
                 }
             }
             loop {
@@ -1602,7 +1686,10 @@ impl Night<'_> {
                     break;
                 };
                 estimate.items += entries.len() as u64;
-                for part in self.parts(source, &entries) {
+                let sessions = self.sessions(&entries);
+                let parts = self.parts(source, &sessions);
+                self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
+                for part in &parts {
                     if st.is_done(&part.key) {
                         continue;
                     }
@@ -1613,13 +1700,26 @@ impl Night<'_> {
                     estimate.waiting += u64::from(st.failures(&part.key) > 0);
                     estimate.messages += part.messages.len() as u64;
                     self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
+                    self.totals.sources[at].settle(part, None);
                 }
                 st.window_end = Some(last);
                 st.close();
             }
+            self.totals.sources[at].reach = Reach::Walked;
         }
         self.print(Stage::History, &estimate)?;
         Ok(Stop::Done)
+    }
+}
+
+/// The skip reason of a tried part's messages: `None` when the part is done.
+fn outcome(done: bool, given_up: bool) -> Option<Skip> {
+    if done {
+        None
+    } else if given_up {
+        Some(Skip::GivenUp)
+    } else {
+        Some(Skip::Waiting)
     }
 }
 

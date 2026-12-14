@@ -88,7 +88,9 @@ not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the i
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
-`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
+`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
+line on stderr ends with the source segments of section 4, counting as taken what a run would
+send.
 
 Roll back: nothing to undo.
 
@@ -101,21 +103,33 @@ journalctl --user -u paseka-night -n 5
 
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
-dropped <n> cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report
-<file>`. `<stop>` is `done`; `done_with_failures` when every stage ran to its end but `waiting`
+dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
+then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
+`done_with_failures` when every stage ran to its end but `waiting`
 sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
 when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
 connection to the garden, the archive or the gateway lost before the answer are sent again, at
 most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
-`failed` (exit 1) names the daemon or the gateway error, with `after <n> tries` when the tries ran
-out; what was done before it stays done.
+`failed` (exit 1) names the daemon or the gateway error after `in <s> s`, with `after <n> tries`
+when the tries ran out; what was done before it stays done.
 
 Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
 the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
-the call fails after its tries), the line ends with `; archive pull failed: <error>` before
-`; report`, naming the call's failure and the archive's `sync_error`; the run goes on with the
+the call fails after its tries), `; archive pull failed: <error>` follows, before the source
+segments, naming the call's failure and the archive's `sync_error`; the run goes on with the
 archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archive pulls from
 (`docs/dev/runbooks/memory-archive.md`).
+
+Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
+`taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
+source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
+when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role outside
+`night.roles` or blank text), `no_session` (no session key in `external_id`), `given_up`,
+`waiting`, `earlier` (done by a run that stopped inside its window) and `not_reached`. A source
+that reads `empty` night after night while it should have new history is a misspelt name in
+`night.sources` or a source the archive no longer imports: the archive answers both as it answers
+a source with nothing new. A source whose entries all land in `role` or `no_session` has a
+`night.roles` or `night.separator` that does not match its entries.
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
@@ -148,7 +162,8 @@ last `total` line:
   `dropped` the candidates dropped for breaking their schema,
   `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
-  holds why that pull failed (`null` when it did not);
+  holds why that pull failed (`null` when it did not); `sources` holds the source segments'
+  counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).

@@ -16,7 +16,8 @@
 //! pass over stage e's walk with its report of every pair, judging only or applying; and a call
 //! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
 //! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
-//! a failed pull named in the summary while the walk goes on.
+//! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
+//! the summary line and the `total` line, an empty source and one a session limit left unreached.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -1400,6 +1401,65 @@ fn limit_sessions_ends_the_history_after_n_sessions() {
     assert_eq!(rig.turns(), 1);
 }
 
+/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons
+/// `role`, `no_session` and `not_reached` with every other reason at 0.
+fn source_counts(source: &str, state: &str, taken: u64, skipped: [u64; 3]) -> Value {
+    let [role, no_session, not_reached] = skipped;
+    json!({"source": source, "state": state, "taken": taken,
+        "skipped": role + no_session + not_reached,
+        "reasons": {"role": role, "no_session": no_session, "given_up": 0, "waiting": 0,
+            "earlier": 0, "not_reached": not_reached}})
+}
+
+#[test]
+fn stage_c_counts_per_source_what_it_took_and_skipped_and_names_an_empty_source() {
+    let rig = Rig::new(three_answers(), history());
+    let mut settings = rig.settings();
+    settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(
+            " in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3); nowhere empty"
+        ),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        total["sources"],
+        json!([
+            source_counts("old-runtime", "walked", 6, [3, 3, 0]),
+            source_counts("nowhere", "empty", 0, [0, 0, 0]),
+        ])
+    );
+}
+
+#[test]
+fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reached() {
+    let rig = Rig::new(vec![turn(&history_answer(1), 100, 10)], history());
+    let mut settings = rig.settings();
+    settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], Some(1));
+    assert_eq!(stop, Stop::SessionLimit);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(
+            " in 1 s; old-runtime taken 2 skipped 10 (role 3, no_session 3, not_reached 4) \
+             stopped; nowhere not_reached"
+        ),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        total["sources"],
+        json!([
+            source_counts("old-runtime", "stopped", 2, [3, 3, 4]),
+            source_counts("nowhere", "not_reached", 0, [0, 0, 0]),
+        ])
+    );
+}
+
 #[test]
 fn a_dry_run_sends_nothing_and_writes_nothing() {
     let rig = Rig::new(Vec::new(), history());
@@ -1415,7 +1475,18 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     let (stop, totals, path) = night::run(&settings, &options, None, &mut out);
     assert_eq!(stop, Stop::Done);
     assert_eq!(path, None);
-    assert_eq!(totals, night::Totals::default());
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3)"),
+        "{line}"
+    );
+    assert_eq!(
+        night::Totals {
+            sources: Vec::new(),
+            ..totals
+        },
+        night::Totals::default()
+    );
     assert!(!settings.state.as_ref().unwrap().exists());
     let lines: Vec<Value> = String::from_utf8(out)
         .unwrap()
@@ -2537,7 +2608,11 @@ fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
     );
     assert_eq!((totals.sessions, totals.pulled), (3, 12));
     assert_eq!(totals.pull_error, None);
-    assert!(totals.line(&stop, 1.0).ends_with(" in 1 s"));
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 3, no_session 3)"),
+        "{line}"
+    );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
         (&total["pulled"], &total["pull_error"]),
@@ -2568,10 +2643,12 @@ fn a_pull_the_engine_did_not_finish_is_named_and_the_history_reads_the_archive_a
         (totals.pulled, totals.pull_error.as_deref()),
         (2, Some(why))
     );
+    let line = totals.line(&stop, 1.0);
     assert!(
-        totals
-            .line(&stop, 1.0)
-            .ends_with(&format!(" in 1 s; archive pull failed: {why}"))
+        line.ends_with(&format!(
+            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 3, no_session 3)"
+        )),
+        "{line}"
     );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
