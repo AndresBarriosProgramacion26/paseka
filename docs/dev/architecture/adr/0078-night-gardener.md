@@ -95,6 +95,22 @@ after its tries, the night reads `health` for its `sync_error` and walks the arc
 `pull_error` of the `total` line holds the failure with the `sync_error`, the summary line names
 it, and the run's stop does not change.
 
+Before stage d the night waits for the hints of the run's facts. The garden hints a fact its edge
+accepted in the background, after embedding it, and `reconcile_take` hints lexically only facts
+an hour old, or all of them in a garden without an embedder (ADR-0096 section 1). A run that is not
+a dry run and selects stage d with stage a or c reads C7 `health` before its first stage: with
+`dense` `off` stage d does not wait, since the take hints every waiting fact; otherwise
+`reconcile.waiting` is the run's baseline. Before stage d takes its first item, when the edge
+accepted a fact in the run, the night polls `health` every second until `reconcile.waiting` is
+no more than the baseline or `dense` is `off`, at most `Settings::hint_wait` (600 s, no
+`paseka.toml` key). The facts waiting at the run's start are earlier runs' facts that wait for
+the hour rule or have no vector, so they do not hold the wait; an earlier fact that leaves the
+queue during the run ends the wait one fact sooner, and a fact another writer proposes during the
+run holds it. When the bound runs out stage d takes what the garden hinted; the summary line
+names the timed-out wait (section 5). The `total` line has `hint_wait` (seconds waited),
+`hint_wait_timed_out` and `hint_waiting` (the facts still waiting over the baseline when the
+wait ran out, else 0).
+
 Every write goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
 section 2). The prompt says that the garden refuses secret values and that a fact may only say a
 secret exists; the garden's refusal screen still refuses a value that looks secret.
@@ -192,8 +208,10 @@ Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are th
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
 digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waiting <n> judged <n>
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
-`; archive pull failed: <error>` when the pull before stage c failed (section 2), and, when stage c
-is selected, one segment per configured source in configuration order:
+`; archive pull failed: <error>` when the pull before stage c failed (section 2),
+`; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
+out (section 2), and, when stage c is selected, one segment per configured source in
+configuration order:
 
 - `; <source> taken <n> [skipped <n> (<reason> <n>, ...)] [stopped]`: `taken` counts the entries
   in a session or part stage c sent and the model answered; `skipped` the entries it listed and
@@ -233,10 +251,11 @@ C4G's `GET /v1/model/spend` answers only the gateway's own uid and counts per lo
 caller, so the night cannot use it. A call without a `usage` event is priced from its estimates.
 
 `--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
-so it asks the archive for no pull and estimates stage c over the dialogue of the archive's last
-pull: it walks the same pages read only and prints per stage the records, sessions, messages and calls it
-would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the
-input and at most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N sessions
+so it asks the archive for no pull, estimates stage c over the dialogue of the archive's last
+pull and stage d over the facts already hinted, without the wait for hints: it walks the same
+pages read only and prints per stage the records, sessions, messages and calls it would send, the
+estimated input tokens and the estimated cost, the output taken as a quarter of the input and at
+most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N sessions
 or parts.
 
 ### 7. Unit and timer

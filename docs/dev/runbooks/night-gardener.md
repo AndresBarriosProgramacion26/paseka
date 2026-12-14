@@ -84,7 +84,8 @@ Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` t
 records and the calls they make, `c` the sessions (or parts), messages and calls of the history
 not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
-`d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
+`d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
+hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
@@ -119,6 +120,10 @@ the call fails after its tries), `; archive pull failed: <error>` follows, befor
 segments, naming the call's failure and the archive's `sync_error`; the run goes on with the
 archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archive pulls from
 (`docs/dev/runbooks/memory-archive.md`).
+
+When stage d's wait for the hints of the run's facts ran out (section 6), `; hint wait timed out
+after <s> s with <n> waiting` follows, before the source segments: the judge took what the
+garden had hinted, and the `<n>` facts wait for a later night.
 
 Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
 `taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
@@ -164,6 +169,8 @@ last `total` line:
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
   holds why that pull failed (`null` when it did not); `sources` holds the source segments'
   counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
+  `hint_wait` the seconds stage d waited for the hints of the run's facts, `hint_wait_timed_out`
+  whether that wait ran out and `hint_waiting` the facts still waiting then (else 0);
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).
@@ -256,6 +263,15 @@ facts are applied. The `judge` line counts such facts in `dropped`, the totals i
 `judge_dropped`; nothing is reported to the owner. Only an answer with no JSON object of items,
 or one that decides no fact, is malformed: asked once more, then the call's facts wait
 (`judge_failures`).
+
+Before its first take, stage d waits for the hints of the facts the run's stages a and c had
+accepted, so the judge sees them whatever the speed of the garden's embedding (ADR-0078 section
+2): the night reads the garden's `health` once before its first stage and polls it every second
+until `reconcile.waiting` falls back to that count, for at most 600 s. A garden without an
+embedder (`dense` `off`) is not waited for. A wait that ends in time shows only in the total's
+`hint_wait`; one that runs out is named on the summary line (section 4). A timeout every night
+points at the embedder: check the garden's `health` for `dense`, `vectors_missing` and
+`passages_skipped` (`docs/dev/runbooks/garden-service.md` section 5).
 
 The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
 runs after stage a or c met their limit; facts it leaves wait for the next night. A run with
