@@ -30,22 +30,36 @@ const JOURNALCTL: &str = "journalctl";
 const UNREAD: &str = "the journal could not be read: ";
 const DAY_SECONDS: i64 = 86_400;
 
+/// The service manager of a failed unit, whose journal holds the unit's lines.
+#[derive(Clone, Copy)]
+pub enum Manager {
+    /// The account's user manager: `journalctl --user`.
+    User,
+    /// The system manager: `journalctl` without `--user`.
+    System,
+}
+
 /// A failed unit and the manager's result for it, both checked.
 pub struct Failed<'a> {
     unit: &'a str,
     result: &'a str,
+    manager: Manager,
 }
 
 impl<'a> Failed<'a> {
-    /// `unit` failing with `result`.
+    /// `unit` of `manager` failing with `result`.
     ///
     /// # Errors
     /// The line refusing `unit` that is not `<name>.service` or `result` that is not a service
     /// result.
-    pub fn new(unit: &'a str, result: &'a str) -> Result<Self, String> {
+    pub fn new(unit: &'a str, result: &'a str, manager: Manager) -> Result<Self, String> {
         check_unit(unit)?;
         check_result(result)?;
-        Ok(Self { unit, result })
+        Ok(Self {
+            unit,
+            result,
+            manager,
+        })
     }
 
     /// Publishes its event to the inbox at `socket`, signed with the producer key of `root`, and
@@ -54,7 +68,7 @@ impl<'a> Failed<'a> {
     /// # Errors
     /// One line: the host name cannot be read, or the inbox cannot be reached or refuses.
     pub fn publish(&self, root: &Path, socket: &Path) -> Result<String, String> {
-        let journal = journal(self.unit);
+        let journal = journal(self.unit, self.manager);
         let host = fs::read_to_string(HOSTNAME_FILE)
             .map_err(|e| format!("{HOSTNAME_FILE}: {e}"))?
             .trim()
@@ -135,16 +149,19 @@ pub fn tail(journal: &str) -> &str {
     &text[start..]
 }
 
-/// The [`tail`] of the user journal of `unit`, read through `journalctl` on `PATH`, or, when
-/// that fails, the [`tail`] of one line saying why.
-fn journal(unit: &str) -> String {
-    let args = [
-        "--user".to_owned(),
+/// The [`tail`] of the journal of `unit` of `manager`, read through `journalctl` on `PATH`, or,
+/// when that fails, the [`tail`] of one line saying why.
+fn journal(unit: &str, manager: Manager) -> String {
+    let mut args = match manager {
+        Manager::User => vec!["--user".to_owned()],
+        Manager::System => Vec::new(),
+    };
+    args.extend([
         format!("--unit={unit}"),
         format!("--lines={JOURNAL_LINES}"),
         "--no-pager".to_owned(),
         "--output=short-iso".to_owned(),
-    ];
+    ]);
     match command(Path::new(JOURNALCTL), &args, None, None, COMMAND_TIMEOUT).and_then(success) {
         Ok(out) => tail(&out).to_owned(),
         Err(reason) => tail(&format!("{UNREAD}{reason}")).to_owned(),

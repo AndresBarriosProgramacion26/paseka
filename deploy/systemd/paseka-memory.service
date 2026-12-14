@@ -16,7 +16,6 @@ Type=exec
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 ExecStart=%h/.local/bin/paseka-memory serve
 Restart=on-failure
-RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s

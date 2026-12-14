@@ -22,7 +22,6 @@ Environment=PYTHONUNBUFFERED=1
 WorkingDirectory=%h
 ExecStart=%h/.local/bin/paseka-hive daemon --interval 10
 Restart=always
-RestartMode=direct
 RestartSec=5
 Nice=5
 IOSchedulingClass=idle
