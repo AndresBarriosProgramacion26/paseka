@@ -445,6 +445,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.unprocessed.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.full.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.no_entity.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.owner.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.pin.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.unpin.json");
     roundtrip::<c::ProposeResponse>("c7/valid/ProposeResponse.accepted.json");
