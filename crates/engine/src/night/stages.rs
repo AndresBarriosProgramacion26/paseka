@@ -13,6 +13,7 @@ pub use merge::{Pass, PassTotals, merge_pass};
 pub use tally::{Reach, Skip, SourceCounts};
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -298,10 +299,11 @@ impl Totals {
             line.push_str(why);
         }
         if let Some(waiting) = self.hint_timeout {
-            line.push_str(&format!(
+            let _ = write!(
+                line,
                 "; hint wait timed out after {:.0} s with {waiting} waiting",
                 self.hint_wait
-            ));
+            );
         }
         for source in &self.sources {
             line.push_str(&source.segment());
@@ -1149,12 +1151,13 @@ impl Night<'_> {
             let health = self.send(Repeat::Always, || garden.health())?;
             let left = hint_waiting(&health)?.map_or(0, |w| w.saturating_sub(baseline));
             let spent = clock.elapsed();
-            if left == 0 || spent >= self.settings.hint_wait {
+            let rest = self.settings.hint_wait.saturating_sub(spent);
+            if left == 0 || rest.is_zero() {
                 self.totals.hint_wait = spent.as_secs_f64();
                 self.totals.hint_timeout = (left > 0).then_some(left);
                 return Ok(());
             }
-            std::thread::sleep(HINT_POLL.min(self.settings.hint_wait - spent));
+            std::thread::sleep(HINT_POLL.min(rest));
         }
     }
 
