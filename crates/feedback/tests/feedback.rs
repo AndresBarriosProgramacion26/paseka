@@ -706,3 +706,247 @@ fn a_finances_record_leaves_nothing_but_mcp() {
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Stores in the inbox at `root` one C1 `unit_failed` event `id` with `payload`, taken at Unix
+/// time `created_s`, as the inbox's `events.sqlite3` keeps it.
+fn unit_failed(root: &Path, id: &str, payload: &Value, created_s: f64) {
+    fs::create_dir_all(root).unwrap();
+    let conn = rusqlite::Connection::open(root.join("events.sqlite3")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS events (
+            id TEXT PRIMARY KEY, packet BLOB NOT NULL, digest TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+            lease TEXT, lease_until REAL, available REAL NOT NULL DEFAULT 0,
+            session_id TEXT, outcome TEXT, created REAL NOT NULL)",
+    )
+    .unwrap();
+    let packet = json!({
+        "version": 1, "kind": "unit_failed", "id": id, "payload": payload.to_string(),
+        "source_ts": created_s, "trust": "untrusted-source-data", "mac": "0".repeat(64)
+    });
+    conn.execute(
+        "INSERT INTO events(id, packet, digest, created) VALUES(?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            id,
+            packet.to_string().into_bytes(),
+            "0".repeat(64),
+            created_s
+        ],
+    )
+    .unwrap();
+}
+
+fn seconds(ms: i64) -> f64 {
+    ms as f64 / 1000.0
+}
+
+/// The PO's test: a failure whose journal tail holds a name, an email, a home path and a chat id
+/// gives a report with none of them, and the intake receives exactly the approved bytes.
+#[test]
+fn a_unit_failure_report_holds_no_personal_data_and_leaves_as_approved() {
+    use paseka_feedback::config::Language;
+    use paseka_feedback::{unit, upload};
+    let (dir, mut s) = fresh("unit-private");
+    let root = dir.join("inbox");
+    let name = "Avery Testperson";
+    let email = format!("avery.testperson@{}", "example.org");
+    let home = ["", "home", "avery-test", "notes", "diary.txt"].join("/");
+    let chat = format!("-100{}", 1_234_567_890_u64);
+    let host = "canary-host-name";
+    let journal = format!(
+        "2026-11-30T12:00:00+00:00 paseka-garden[4242]: owner {name} <{email}> opened {home}\n\
+         2026-11-30T12:00:01+00:00 paseka-garden[4242]: telegram chat {chat}: database is locked\n\
+         2026-11-30T12:00:01+00:00 systemd[777]: paseka-garden.service: Failed with result 'exit-code'."
+    );
+    unit_failed(
+        &root,
+        "core:unit:paseka-garden-0a1b2c3d:exit-code:2026-11-30",
+        &json!({"unit": "paseka-garden.service", "host": host, "result": "exit-code", "journal": journal}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root);
+    let mut store = Store::open(&s.dir).unwrap();
+    let offered = unit::offer(&mut store, &s, "v0.1.0-test", NOON + 60_000).unwrap();
+    assert_eq!(offered.len(), 1);
+    let (doc, r) = &offered[0];
+    let text = String::from_utf8(doc.bytes.clone()).unwrap();
+    for private in [
+        name,
+        "Avery",
+        "Testperson",
+        "avery",
+        email.as_str(),
+        "example.org",
+        home.as_str(),
+        "home",
+        "diary",
+        chat.as_str(),
+        "1234567890",
+        "telegram",
+        host,
+    ] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+    let failure = r.context.unit.as_ref().unwrap();
+    assert_eq!(
+        (
+            failure.unit.as_str(),
+            failure.result.as_str(),
+            failure.class.as_str()
+        ),
+        ("paseka-garden.service", "exit-code", "database_locked")
+    );
+    assert_eq!(r.header.install_id, None);
+    assert_eq!(r.header.paseka, "v0.1.0-test");
+    let shown = report::render(r, &doc.sha256, Language::En, Some("intake.example.org"));
+    assert!(shown.contains("A paseka service failed."), "{shown}");
+    assert!(
+        shown.contains(
+            "unit paseka-garden.service, result exit-code, class database_locked, signature"
+        ),
+        "{shown}"
+    );
+    assert!(shown.contains(&format!("/feedback send {}", &doc.sha256[..8])));
+    let ru = report::render(r, &doc.sha256, Language::Ru, None);
+    assert!(ru.contains("Служба Пасеки упала."), "{ru}");
+
+    let approved =
+        batch::answer(&mut store, &doc.sha256[..8], Answer::Approve, NOON + 70_000).unwrap();
+    assert_eq!(approved.bytes, doc.bytes);
+    let (endpoint, taken) = fake_intake(|body| {
+        let sha = paseka_feedback::sha256_hex(body);
+        (
+            201,
+            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
+        )
+    });
+    s.endpoint = Some(endpoint);
+    let (done, failed) = upload::upload(
+        &mut store,
+        &s,
+        Some(&doc.sha256[..8]),
+        NOON + 80_000,
+        helper(),
+    )
+    .unwrap();
+    assert_eq!(failed, None);
+    assert_eq!(done.len(), 1);
+    let got = taken.recv().unwrap();
+    assert_eq!(
+        got.body, approved.bytes,
+        "the intake receives the approved bytes"
+    );
+    assert!(
+        got.head
+            .to_ascii_lowercase()
+            .starts_with("post /paseka-intake/v1/report http/1.1\r\n"),
+        "{}",
+        got.head
+    );
+    assert_eq!(state_of(&store, &doc.sha256), "sent");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// One offer per signature and build: a repeat, a declined or an expired one is not offered
+/// again under the same build; a new build offers it once more.
+#[test]
+fn a_unit_failure_is_offered_once_per_signature_and_build() {
+    use paseka_contracts::generated::c14::UnitErrorClass;
+    use paseka_feedback::unit;
+    let (dir, mut s) = fresh("unit-dedup");
+    let root = dir.join("inbox");
+    let crash = |id: &str, at_ms: i64| {
+        unit_failed(
+            &root,
+            id,
+            &json!({"unit": "paseka-engine.service", "host": "h", "result": "exit-code",
+                    "journal": "thread 'main' panicked at src/main.rs:1:1"}),
+            seconds(at_ms),
+        );
+    };
+    unit_failed(
+        &root,
+        "old",
+        &json!({"unit": "paseka-tg.service", "host": "h", "result": "signal", "journal": ""}),
+        seconds(NOON - batch::EXPIRE_MS - 1_000),
+    );
+    crash("e1", NOON);
+    s.inbox = Some(root.clone());
+    let mut store = Store::open(&s.dir).unwrap();
+    let first = unit::offer(&mut store, &s, "v0.1.0-a", NOON + 1_000).unwrap();
+    assert_eq!(
+        first.len(),
+        1,
+        "the failure older than a week is not offered"
+    );
+    let failure = first[0].1.context.unit.clone().unwrap();
+    assert_eq!(failure.class, UnitErrorClass::Panic);
+    crash("e2", NOON + 2_000);
+    let repeat = unit::offer(&mut store, &s, "v0.1.0-a", NOON + 3_000).unwrap();
+    assert_eq!(repeat, Vec::new(), "a repeat");
+    batch::answer(&mut store, &first[0].0.sha256, Answer::Reject, NOON + 4_000).unwrap();
+    crash("e3", NOON + 5_000);
+    let declined = unit::offer(&mut store, &s, "v0.1.0-a", NOON + 6_000).unwrap();
+    assert_eq!(declined, Vec::new(), "declined");
+
+    crash("e4", NOON + 7_000);
+    let again = unit::offer(&mut store, &s, "v0.1.0-b", NOON + 8_000).unwrap();
+    assert_eq!(again.len(), 1, "a new build");
+    assert_eq!(again[0].1.context.unit.as_ref(), Some(&failure));
+    assert_eq!(again[0].1.header.paseka, "v0.1.0-b");
+    let late = NOON + 8_000 + batch::EXPIRE_MS + 1;
+    let err = batch::answer(&mut store, &again[0].0.sha256, Answer::Approve, late).unwrap_err();
+    assert!(err.contains("expired"), "{err}");
+    crash("e5", late);
+    let expired = unit::offer(&mut store, &s, "v0.1.0-b", late + 1_000).unwrap();
+    assert_eq!(expired, Vec::new(), "expired");
+
+    unit_failed(
+        &root,
+        "e6",
+        &json!({"unit": "paseka-garden.service", "host": "h", "result": "exit-code", "journal": ""}),
+        seconds(late + 2_000),
+    );
+    let other = unit::offer(&mut store, &s, "v0.1.0-b", late + 3_000).unwrap();
+    assert_eq!(other.len(), 1, "another unit");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// With `feedback.share = off` nothing is built and the inbox is not read: a broken inbox store
+/// is no error until sharing is on.
+#[test]
+fn with_share_off_no_unit_report_is_built_and_the_inbox_is_not_read() {
+    use paseka_feedback::config::Share;
+    use paseka_feedback::unit;
+    let (dir, mut s) = fresh("unit-off");
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "e1",
+        &json!({"unit": "paseka-engine.service", "host": "h", "result": "exit-code", "journal": ""}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root.clone());
+    s.share = Share::Off;
+    let mut store = Store::open(&s.dir).unwrap();
+    assert_eq!(
+        unit::offer(&mut store, &s, "v0.1.0-a", NOON + 1_000).unwrap(),
+        Vec::new()
+    );
+    fs::write(root.join("events.sqlite3"), b"not a database").unwrap();
+    assert_eq!(
+        unit::offer(&mut store, &s, "v0.1.0-a", NOON + 2_000).unwrap(),
+        Vec::new()
+    );
+    let docs: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM doc", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(docs, 0);
+    s.share = Share::Ask;
+    assert!(unit::offer(&mut store, &s, "v0.1.0-a", NOON + 3_000).is_err());
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}

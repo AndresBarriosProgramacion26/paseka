@@ -11,7 +11,7 @@ the exact bytes.** The model cannot approve or send anything. It is on by defaul
 |---|---|
 | `/bug [what went wrong]` | the assistant drafts a bug report of the last finished turn (or of the bot's message you reply with `/bug`) and shows it to you |
 | a 👎 reaction on a bot message | marks that answer as bad; 👍 marks a good one |
-| `/feedback` | shows the statistics waiting for your answer |
+| `/feedback` | shows the statistics waiting for your answer and the reports of failed paseka services |
 | `/feedback send <hash>` | approves exactly the document with that hash and sends it to the developers' intake; repeat it after a failure |
 | `/feedback no <hash>` | rejects it |
 | `/insights [days]` | a local report: answers, slow turns, errors; it is not sent anywhere |
@@ -24,6 +24,12 @@ contains numbers and classes only, no text of yours, no names, links or paths. Y
 `/feedback send <hash>` to approve it, `/feedback no <hash>` to reject it; silence is no, and an
 old summary expires after 7 days. A bug report, which does contain words, is approved on its own
 and never goes with a summary.
+
+When a paseka service fails, `/feedback` also offers an anonymous report of it: the paseka
+version, the service, how it ended and an error class, with a short signature of the three.
+Nothing of the service's journal, your host name or your data is in it. Each failure is offered
+once per paseka version; one you declined, let expire or sent comes back only after an update.
+It is sent and declined like any other document, by its hash.
 
 Approved documents go over one HTTPS POST to the project's intake (`feedback.endpoint`), readable
 only by the developers, never to a public GitHub issue. If the intake is off or unreachable, the

@@ -18,7 +18,7 @@ use paseka_feedback::batch::{self, Answer};
 use paseka_feedback::config::{Settings, bare_emoji};
 use paseka_feedback::spool::{self, Mark};
 use paseka_feedback::store::Store;
-use paseka_feedback::{collect, insights, report, text, time, upload};
+use paseka_feedback::{collect, insights, report, text, time, unit, upload};
 use rusqlite::params;
 
 const HELP: &str = "\
@@ -28,7 +28,8 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
   mark --kind K [--turn ID] [--comment TEXT] [--at MS] | mark --reaction EMOJI [--turn ID]
                           one mark for the channel: bug, reaction_negative,
                           reaction_positive, edited_after_reply, stopped
-  digest                  build the pending batch and print its summary
+  digest                  build the pending batch and print its summary, and the
+                          anonymous reports of new failures of paseka's units
   preview [--json] [SHA]  the pending batch (or the document SHA): summary or exact bytes
   approve SHA | reject SHA
                           your answer for the batch or report with exactly this hash
@@ -204,14 +205,28 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                     "feedback.share is off: nothing is offered\n".to_owned(),
                 ));
             }
-            match batch::digest(&mut store, settings, now)? {
-                Some(b) => text::summary(
+            let mut parts = Vec::new();
+            if let Some(b) = batch::digest(&mut store, settings, now)? {
+                parts.push(text::summary(
                     &b.batch,
                     &b.sha256,
                     settings.language,
                     settings.intake_host(),
-                ),
-                None => "nothing new to offer\n".to_owned(),
+                ));
+            }
+            for (doc, r) in unit::offer(&mut store, settings, paseka_contracts::BUILD_VERSION, now)?
+            {
+                parts.push(report::render(
+                    &r,
+                    &doc.sha256,
+                    settings.language,
+                    settings.intake_host(),
+                ));
+            }
+            if parts.is_empty() {
+                "nothing new to offer\n".to_owned()
+            } else {
+                parts.join("\n")
             }
         }
         "preview" => {
