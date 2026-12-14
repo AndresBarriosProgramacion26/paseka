@@ -96,7 +96,8 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
   at most 1 MiB, the method's input; `200` with its output; any other status carries C7 `Error`
   (`code`, `message`): `400 invalid_request` (body not the input schema), `404 unknown_method`,
   `404 not_found` (a `resolve` of an unknown or closed item), `409 replacement_refused`,
-  `413 too_large`, `500 store_failed`. Every read and write of a connection has a 5 s deadline.
+  `413 too_large`, `500 store_failed`, `503 busy` (the store stayed locked by another connection
+  past its busy timeout, C7 0.20.0). Every read and write of a connection has a 5 s deadline.
 - The accept loop serves one connection at a time on its own store connection; requests are
   short and the owner is one caller. A second thread, the worker (section 6), holds its own
   connection on the same WAL database.

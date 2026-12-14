@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.20.0
+- `ErrorCode` gains `busy`, HTTP 503 (additive, ADR-0047 section 2): any method whose store
+  stayed locked by another connection past its busy timeout (SQLite busy or locked) answers it
+  instead of `store_failed`; a transient failure, the call may be made again. Every other failure
+  keeps its code.
+
 ## C7 0.19.0
 - `SearchRequest` and `PointersRequest` gain the optional `view`, the new definition `View`
   `{"person": "<entity id>"}` (additive, ADR-0181 section 7): the read returns only the facts
