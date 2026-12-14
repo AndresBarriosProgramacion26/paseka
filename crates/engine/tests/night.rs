@@ -1,6 +1,7 @@
 //! The night gardener (ADR-0078) through `night::run` on a scripted gateway, a fake C7 garden
 //! that keeps a seedbed and a forget queue in memory, and a fake C10 archive of synthetic
-//! history: the seedbed into `seedbed_done`, a malformed answer leaving its batch, the screen
+//! history: the seedbed into `seedbed_done`, a malformed answer asked again with its parse error
+//! and then leaving its batch, a candidate that breaks its schema dropped alone, the screen
 //! dropping candidates about the assistant or an outsider in stages a and c, a batch whose
 //! answer hits `max_tokens` split in halves down to one record, the forget
 //! queue cleared, three sessions into candidates and forest records with a rerun sending nothing
@@ -669,17 +670,159 @@ fn a_malformed_answer_is_asked_once_more_then_its_batch_waits_for_the_next_night
     a_malformed_pair_leaves_its_batch_for_the_next_night("not json", "{\"records\": []}");
 }
 
+/// A candidate of Ada Example with `fact` and `about` `person`, in stage c from `message`.
+fn ada(fact: &str, message: Option<u32>) -> Value {
+    let mut candidate = json!({"entity": "Ada Example", "kind": "person", "fact": fact,
+        "confidence": 0.9, "about": "person"});
+    if let Some(message) = message {
+        candidate["message"] = message.into();
+    }
+    candidate
+}
+
 #[test]
-fn a_candidate_without_about_or_with_an_unknown_about_is_malformed() {
-    let answer = |about: Option<&str>| {
-        let mut candidate = json!({"entity": "Ada Example", "kind": "person",
-            "fact": "Ada Example likes tea.", "confidence": 0.9});
-        if let Some(about) = about {
-            candidate["about"] = about.into();
-        }
-        json!({"records": [{"ref": "seed:1", "candidates": [candidate]}]}).to_string()
+fn a_candidate_without_about_or_with_an_unknown_about_is_dropped_and_its_batch_taken() {
+    let mut no_about = ada("Ada Example likes coffee.", None);
+    no_about.as_object_mut().unwrap().remove("about");
+    let mut colleague = ada("Ada Example likes cocoa.", None);
+    colleague["about"] = "colleague".into();
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [no_about, ada("Ada Example likes tea.", None), colleague]}]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.malformed,
+            totals.taken,
+            totals.proposed,
+            totals.dropped
+        ),
+        (0, 1, 1, 2)
+    );
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].fact, "Ada Example likes tea.");
+    let batch = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "seedbed")
+        .unwrap();
+    assert_eq!(
+        batch["dropped"],
+        json!([{"why": "candidate lacks about", "key": "about", "value": null},
+            {"why": "candidate about is unknown", "key": "about", "value": "colleague"}])
+    );
+}
+
+#[test]
+fn stage_c_proposes_the_valid_candidates_and_drops_and_counts_the_others() {
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(
+            2,
+            "s-1/m-1",
+            "user",
+            1_700_000_001.0,
+            "Ada lives in Sample Town and works at Cafe Moss.",
+        ),
+    ];
+    let mut robot = ada("Ada Example is a robot.", Some(1));
+    robot["kind"] = "robot".into();
+    let answer = json!({"summary": "The owner spoke of Ada.", "candidates": [
+        ada("Ada Example lives in Sample Town.", Some(1)),
+        robot,
+        ada("Ada Example works at Cafe Moss.", Some(99)),
+        ada("Ada Example works at Cafe Moss.", Some(1)),
+    ]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1);
+    let proposed: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| p.fact.clone())
+        .collect();
+    assert_eq!(
+        proposed,
+        [
+            "Ada Example lives in Sample Town.",
+            "Ada Example works at Cafe Moss."
+        ]
+    );
+    assert_eq!(
+        (totals.sessions, totals.malformed, totals.dropped),
+        (1, 0, 2)
+    );
+    assert!(totals.line(&stop, 1.0).contains(" malformed 0 dropped 2 "));
+    let lines = report(path.as_ref().unwrap());
+    assert_eq!(lines.last().unwrap()["dropped"], 2);
+    let session = lines.iter().find(|l| l["type"] == "session").unwrap();
+    assert_eq!(session["outcome"], "done");
+    assert_eq!(session["candidates"], 2);
+    assert_eq!(
+        session["dropped"],
+        json!([{"why": "candidate kind is unknown", "key": "kind", "value": "robot"},
+            {"why": "candidate names a message not in the transcript", "key": "message",
+                "value": 99}])
+    );
+    assert!(!session.to_string().contains("Ada Example"));
+}
+
+#[test]
+fn an_unknown_ttl_kind_is_proposed_without_a_ttl_kind() {
+    let mut bogus = ada("Ada Example's phone is on the card.", None);
+    bogus["ttl_kind"] = "bogus".into();
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": [bogus]}]}).to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(&rig.state, "Ada's new phone is on the card.", "c8:1");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.proposed, totals.dropped), (1, 0));
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done[0].fact, "Ada Example's phone is on the card.");
+    assert_eq!(done[0].ttl_kind, None);
+}
+
+#[test]
+fn a_malformed_answer_is_asked_again_with_its_parse_error_in_the_prompt() {
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [ada("Ada Example likes tea.", None)]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn("not json", 100, 10), turn(&answer, 100, 10)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.malformed, totals.proposed), (0, 1));
+    let turns: Vec<Value> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0]["system"], turns[1]["system"]);
+    let prompt = |t: &Value| {
+        t["messages"][0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     };
-    a_malformed_pair_leaves_its_batch_for_the_next_night(&answer(None), &answer(Some("colleague")));
+    let (first, second) = (prompt(&turns[0]), prompt(&turns[1]));
+    let added = second.strip_prefix(first.as_str()).unwrap();
+    assert_eq!(added.lines().count(), 1, "{added}");
+    assert!(added.contains("answer is not JSON"), "{added}");
+    assert!(added.contains("JSON object in the schema"), "{added}");
 }
 
 /// The rows of `stage` (`seedbed` or `history`) of the synthetic screen fixture: the text a
@@ -747,7 +890,7 @@ fn stage_a_drops_candidates_about_the_assistant_or_an_outsider_before_the_garden
     assert_eq!(stop, Stop::Done);
     let example = about_example(&rig.gateway);
     let example = extract::parse_seed(&example, &["seed:1".to_owned()]).unwrap();
-    assert_eq!(example[0][0].about, About::Person);
+    assert_eq!(example.records[0][0].about, About::Person);
     let state = rig.state.lock().unwrap();
     let done: Vec<Vec<&str>> = state
         .seeds
