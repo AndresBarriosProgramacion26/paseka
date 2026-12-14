@@ -404,10 +404,13 @@ fn serve(settings: &Settings) -> String {
         Err(e) => return format!("{}: {e}", settings.socket.display()),
     };
     let inbox = Inbox::new(settings.inbox_socket.clone(), settings.producer_key.clone());
-    let background = match Store::open(&settings.store).and_then(|mut s| {
-        s.set_ttl_table(settings.ttl.clone());
+    let shared = garden
+        .writer()
+        .cloned()
+        .ok_or_else(|| StoreError::Invalid("the garden shares no writer".into()));
+    let background = match shared.and_then(|writer| {
         let worker = Worker::new(
-            s,
+            writer,
             settings.schedule,
             SystemClock,
             inbox,
