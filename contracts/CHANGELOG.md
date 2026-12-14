@@ -5,6 +5,16 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.12.0
+- `Kind` gains `unit_failed` (additive, ADR-0097 section 6): a paseka service failed. The core's
+  `paseka-inbox unit-failed NAME.service` publishes it from the unit's failure hook, signed with
+  the producer key of `inbox.root`; id `core:unit:<name>-<hash>:<result>:<UTC day>`, one per unit,
+  result and day; payload a JSON object with `unit`, `host`, `result` (the manager's
+  `MONITOR_SERVICE_RESULT`) and `journal` (at most the last 50 lines of the unit's user journal,
+  and of them at most the last 8192 bytes). The core gives it a policy of its own: the agent
+  looks into it and fixes it when it can, else sends nothing now and says it once in its next
+  reply to the owner.
+
 ## C7 0.21.0
 - `ProposeRequest.entity` documents the id `owner` (additive, ADR-0046 section 2): the night
   proposes every fact about the owner on entity `owner` as a person, whatever name the model
