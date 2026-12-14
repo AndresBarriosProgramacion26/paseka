@@ -87,14 +87,14 @@ pub fn merge(
         let facts = store.current_count(&id)?;
         let fate = if facts > max_facts {
             Fate::OverBound
-        } else if !apply {
-            Fate::Mergeable
-        } else {
+        } else if apply {
             match store.merge_entities(&id, &owner, &origin, at) {
                 Ok(merged) => Fate::Merged(merged.id),
                 Err(StoreError::Invalid(why)) => Fate::Refused(why),
                 Err(e) => return Err(e),
             }
+        } else {
+            Fate::Mergeable
         };
         out.push(Namesake { id, facts, fate });
     }

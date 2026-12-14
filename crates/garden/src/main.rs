@@ -116,13 +116,11 @@ fn main() -> ExitCode {
         && owner == "owner"
         && sub == "namesakes"
     {
-        return match namesake_args(rest) {
-            Some((store, apply, max_facts)) => owner_namesakes(&store, apply, max_facts),
-            None => {
-                let _ = std::io::stderr().write_all(USAGE.as_bytes());
-                ExitCode::from(2)
-            }
+        let Some((store, apply, max_facts)) = namesake_args(rest) else {
+            let _ = std::io::stderr().write_all(USAGE.as_bytes());
+            return ExitCode::from(2);
         };
+        return owner_namesakes(&store, apply, max_facts);
     }
     let flag = match args.as_slice() {
         [command] if command == "serve" => None,
