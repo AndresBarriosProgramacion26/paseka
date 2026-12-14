@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -130,6 +131,14 @@ fn refusal(out: &Output, code: i32) -> String {
     stderr
 }
 
+/// Lines `<prefix> 1` to `<prefix> <count>`, each ending in a newline.
+fn numbered(count: u32, prefix: &str) -> String {
+    (1..=count).fold(String::new(), |mut lines, n| {
+        writeln!(lines, "{prefix} {n}").expect("write to String");
+        lines
+    })
+}
+
 /// The decoded payload of a stored packet.
 fn payload_of(packet: &Value) -> Value {
     serde_json::from_str(packet["payload"].as_str().expect("payload")).expect("payload JSON")
@@ -137,9 +146,7 @@ fn payload_of(packet: &Value) -> Value {
 
 #[test]
 fn a_failed_unit_is_stored_once_per_result_with_its_journal_tail_and_its_policy() {
-    let journal: String = (1..=60)
-        .map(|n| format!("2026-01-01T03:00:{n:02}+00:00 example paseka-example[42]: line {n}\n"))
-        .collect();
+    let journal = numbered(60, "example paseka-example[42]: line");
     let stand = Stand::new(&journal, true);
 
     let id = published(&stand.run(INBOX, &[], UNIT, Some("exit-code")));
@@ -269,7 +276,7 @@ fn the_event_id_is_the_same_for_a_unit_and_result_within_one_utc_day_only() {
 
 #[test]
 fn the_journal_tail_keeps_the_last_lines_and_then_the_last_bytes() {
-    let lines: String = (1..=80).map(|n| format!("line {n}\n")).collect();
+    let lines = numbered(80, "line");
     let kept = tail(&lines);
     assert_eq!(kept.lines().count(), JOURNAL_LINES);
     assert!(kept.starts_with("line 31\n"), "{kept}");
