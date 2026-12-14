@@ -188,6 +188,53 @@ pub struct History {
     pub summary: String,
     /// The candidates.
     pub candidates: Vec<Candidate>,
+    /// The candidates dropped for breaking their schema.
+    pub dropped: Vec<Dropped>,
+}
+
+/// The answer of a stage a call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seed {
+    /// The candidates of each record, in the order of the batch's refs.
+    pub records: Vec<Vec<Candidate>>,
+    /// The candidates dropped for breaking their schema, over all records.
+    pub dropped: Vec<Dropped>,
+}
+
+/// A candidate dropped from an answer: why, and the key and value that broke it. The value is a
+/// number, a boolean or a short word, never the text of a fact.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dropped {
+    /// What the candidate breaks.
+    pub why: &'static str,
+    /// The offending key; `None` when the candidate is not an object.
+    pub key: Option<String>,
+    /// The offending value; `null` when absent or not shown.
+    pub value: Value,
+}
+
+/// Most characters of a key or a string value a [`Dropped`] shows.
+const MAX_SHOWN_CHARS: usize = 32;
+
+impl Dropped {
+    fn new(why: &'static str, key: Option<&str>, value: Option<&Value>) -> Self {
+        let value = match value {
+            Some(v @ (Value::Number(_) | Value::Bool(_))) => v.clone(),
+            Some(Value::String(s)) if s.chars().count() <= MAX_SHOWN_CHARS => s.as_str().into(),
+            _ => Value::Null,
+        };
+        Self {
+            why,
+            key: key.map(|k| k.chars().take(MAX_SHOWN_CHARS).collect()),
+            value,
+        }
+    }
+
+    /// Its line in the report.
+    #[must_use]
+    pub fn json(&self) -> Value {
+        serde_json::json!({"why": self.why, "key": self.key, "value": self.value})
+    }
 }
 
 /// How a model answer breaks the output schema.
@@ -269,6 +316,19 @@ pub(crate) fn object(text: &str) -> Result<Map<String, Value>, Malformed> {
     }
 }
 
+/// `prompt` with one more line naming `why` its answer broke the schema and asking again.
+pub(crate) fn retry_prompt(prompt: &str, why: Malformed) -> String {
+    let end = if prompt.is_empty() || prompt.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!(
+        "{prompt}{end}Your previous answer broke the output schema: {why}. Answer again with one \
+         JSON object in the schema of the system prompt and nothing else.\n"
+    )
+}
+
 /// `map` has only keys of `allowed`.
 pub(crate) fn only(
     map: &Map<String, Value>,
@@ -283,55 +343,70 @@ pub(crate) fn only(
 }
 
 /// The optional string `key` of `map`; `null` is absent; a blank one is absent.
-fn optional_text(map: &Map<String, Value>, key: &str) -> Result<Option<String>, Malformed> {
+fn optional_text(map: &Map<String, Value>, key: &str) -> Result<Option<String>, Dropped> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.trim().to_owned())),
-        Some(_) => Err("candidate field is not a string"),
+        Some(v) => Err(Dropped::new(
+            "candidate field is not a string",
+            Some(key),
+            Some(v),
+        )),
     }
 }
 
-fn required_text(map: &Map<String, Value>, key: &str) -> Result<String, Malformed> {
-    optional_text(map, key)?.ok_or("candidate lacks entity, kind or fact")
+fn required_text(map: &Map<String, Value>, key: &str) -> Result<String, Dropped> {
+    optional_text(map, key)?
+        .ok_or_else(|| Dropped::new("candidate lacks entity, kind or fact", Some(key), None))
 }
 
+/// The keys of a candidate; `message` only in stage c.
+const CANDIDATE_KEYS: [&str; 10] = [
+    "entity",
+    "kind",
+    "fact",
+    "attribute",
+    "valid_from",
+    "valid_to",
+    "ttl_kind",
+    "confidence",
+    "about",
+    "message",
+];
+
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
-/// stage a.
-fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malformed> {
-    const KEYS: [&str; 10] = [
-        "entity",
-        "kind",
-        "fact",
-        "attribute",
-        "valid_from",
-        "valid_to",
-        "ttl_kind",
-        "confidence",
-        "about",
-        "message",
-    ];
-    let map = value.as_object().ok_or("candidate is not an object")?;
+/// stage a. An unknown `ttl_kind` is absent.
+fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Dropped> {
+    let map = value
+        .as_object()
+        .ok_or_else(|| Dropped::new("candidate is not an object", None, None))?;
     let keys = if messages.is_some() {
-        &KEYS[..]
+        &CANDIDATE_KEYS[..]
     } else {
-        &KEYS[..9]
+        &CANDIDATE_KEYS[..9]
     };
-    only(map, keys, "candidate has an unknown key")?;
+    if let Some(unknown) = map.keys().find(|k| !keys.contains(&k.as_str())) {
+        return Err(Dropped::new(
+            "candidate has an unknown key",
+            Some(unknown.as_str()),
+            None,
+        ));
+    }
     let kind: EntityKind = serde_json::from_value(Value::String(required_text(map, "kind")?))
-        .map_err(|_| "candidate kind is unknown")?;
+        .map_err(|_| Dropped::new("candidate kind is unknown", Some("kind"), map.get("kind")))?;
     let ttl_kind = optional_text(map, "ttl_kind")?
-        .map(|t| serde_json::from_value::<TtlKind>(Value::String(t)))
-        .transpose()
-        .map_err(|_| "candidate ttl_kind is unknown")?;
-    let date = |key, end| -> Result<Option<f64>, Malformed> {
+        .and_then(|t| serde_json::from_value::<TtlKind>(Value::String(t)).ok());
+    let date = |key: &str, end| -> Result<Option<f64>, Dropped> {
         optional_text(map, key)?
             .map(|t| {
                 #[allow(clippy::cast_precision_loss)]
                 zone::parse_utc(&t, end)
                     .filter(|&at| at >= 0)
                     .map(|at| at as f64)
-                    .ok_or("candidate date is not YYYY-MM-DD")
+                    .ok_or_else(|| {
+                        Dropped::new("candidate date is not YYYY-MM-DD", Some(key), map.get(key))
+                    })
             })
             .transpose()
     };
@@ -340,21 +415,40 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malfor
         Some(v) => Some(
             v.as_f64()
                 .filter(|c| (0.0..=1.0).contains(c))
-                .ok_or("candidate confidence is not in [0, 1]")?,
+                .ok_or_else(|| {
+                    Dropped::new(
+                        "candidate confidence is not in [0, 1]",
+                        Some("confidence"),
+                        Some(v),
+                    )
+                })?,
         ),
     };
-    let about = optional_text(map, "about")?.ok_or("candidate lacks about")?;
-    let about = About::parse(&about).ok_or("candidate about is unknown")?;
+    let about = optional_text(map, "about")?
+        .ok_or_else(|| Dropped::new("candidate lacks about", Some("about"), None))?;
+    let about = About::parse(&about).ok_or_else(|| {
+        Dropped::new(
+            "candidate about is unknown",
+            Some("about"),
+            map.get("about"),
+        )
+    })?;
     let message = match messages {
         None => None,
         Some(count) => {
-            let n = map
-                .get("message")
+            let given = map.get("message");
+            let n = given
                 .and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok())
-                .ok_or("candidate lacks its message number")?;
+                .ok_or_else(|| {
+                    Dropped::new("candidate lacks its message number", Some("message"), given)
+                })?;
             if !(1..=count).contains(&n) {
-                return Err("candidate names a message not in the transcript");
+                return Err(Dropped::new(
+                    "candidate names a message not in the transcript",
+                    Some("message"),
+                    given,
+                ));
             }
             Some(n)
         }
@@ -373,24 +467,32 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Malfor
     })
 }
 
+/// The candidates of `map` that keep their schema; the others go to `dropped`.
 fn candidates(
     map: &Map<String, Value>,
     messages: Option<usize>,
+    dropped: &mut Vec<Dropped>,
 ) -> Result<Vec<Candidate>, Malformed> {
-    map.get("candidates")
+    let list = map
+        .get("candidates")
         .and_then(Value::as_array)
-        .ok_or("candidates is not a list")?
-        .iter()
-        .map(|c| candidate(c, messages))
-        .collect()
+        .ok_or("candidates is not a list")?;
+    let mut kept = Vec::with_capacity(list.len());
+    for value in list {
+        match candidate(value, messages) {
+            Ok(c) => kept.push(c),
+            Err(d) => dropped.push(d),
+        }
+    }
+    Ok(kept)
 }
 
 /// The candidates of every record of a stage a answer, in the order of `refs`: the answer names
-/// each ref of the batch exactly once and no other.
+/// each ref of the batch exactly once and no other. A candidate that breaks its schema is dropped.
 ///
 /// # Errors
 /// [`Malformed`] when the answer breaks the schema.
-pub fn parse_seed(text: &str, refs: &[String]) -> Result<Vec<Vec<Candidate>>, Malformed> {
+pub fn parse_seed(text: &str, refs: &[String]) -> Result<Seed, Malformed> {
     let map = object(text)?;
     only(&map, &["records"], "answer has an unknown key")?;
     let records = map
@@ -398,6 +500,7 @@ pub fn parse_seed(text: &str, refs: &[String]) -> Result<Vec<Vec<Candidate>>, Ma
         .and_then(Value::as_array)
         .ok_or("records is not a list")?;
     let mut found: Vec<Option<Vec<Candidate>>> = vec![None; refs.len()];
+    let mut dropped = Vec::new();
     for record in records {
         let record = record.as_object().ok_or("record is not an object")?;
         only(record, &["ref", "candidates"], "record has an unknown key")?;
@@ -412,15 +515,17 @@ pub fn parse_seed(text: &str, refs: &[String]) -> Result<Vec<Vec<Candidate>>, Ma
         if found[at].is_some() {
             return Err("record named twice");
         }
-        found[at] = Some(candidates(record, None)?);
+        found[at] = Some(candidates(record, None, &mut dropped)?);
     }
-    found
+    let records = found
         .into_iter()
         .map(|c| c.ok_or("a record of the input is missing"))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Seed { records, dropped })
 }
 
-/// The summary and candidates of a stage c answer about a transcript of `messages` messages.
+/// The summary and candidates of a stage c answer about a transcript of `messages` messages. A
+/// candidate that breaks its schema is dropped.
 ///
 /// # Errors
 /// [`Malformed`] when the answer breaks the schema.
@@ -439,9 +544,12 @@ pub fn parse_history(text: &str, messages: usize) -> Result<History, Malformed> 
         Some((at, _)) => summary[..at].to_owned(),
         None => summary.to_owned(),
     };
+    let mut dropped = Vec::new();
+    let candidates = candidates(&map, Some(messages), &mut dropped)?;
     Ok(History {
         summary,
-        candidates: candidates(&map, Some(messages))?,
+        candidates,
+        dropped,
     })
 }
 
@@ -590,6 +698,7 @@ impl Model for Gateway {
 mod tests {
     use super::*;
     use crate::wire::c7::{ProposeRequest, SourceKind};
+    use serde_json::json;
 
     fn refs(names: &[&str]) -> Vec<String> {
         names.iter().map(|&n| n.to_owned()).collect()
@@ -604,6 +713,8 @@ mod tests {
   "valid_from":"2024-05-01","valid_to":"2024-05-31","ttl_kind":"contacts","confidence":0.9,"about":"person"}]}]}
 ```"#;
         let parsed = parse_seed(answer, &refs(&["seed:1", "seed:2"])).unwrap();
+        assert_eq!(parsed.dropped, Vec::new());
+        let parsed = parsed.records;
         assert_eq!(parsed[1], Vec::new());
         let c = &parsed[0][0];
         assert_eq!(c.entity, "Ada Example");
@@ -621,7 +732,6 @@ mod tests {
     fn a_seed_answer_that_breaks_the_schema_is_malformed() {
         let two = refs(&["seed:1", "seed:2"]);
         let one = refs(&["seed:1"]);
-        let ok = r#"{"entity":"A","kind":"person","fact":"A is.","about":"owner"}"#;
         for (answer, refs) in [
             ("not json", &one),
             ("[1]", &one),
@@ -634,39 +744,98 @@ mod tests {
             ),
             (r#"{"records":[],"note":"x"}"#, &one),
             (r#"{"records":[{"ref":"seed:1"}]}"#, &one),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"robot","fact":"A","about":"owner"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","about":"owner"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","confidence":2,"about":"owner"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","valid_from":"May","about":"owner"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","message":1,"about":"owner"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A"}]}]}"#,
-                &one,
-            ),
-            (
-                r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A","about":"boss"}]}]}"#,
-                &one,
-            ),
+            (r#"{"records":[{"ref":"seed:1","candidates":{}}]}"#, &one),
+            (r#"{"records":[{"candidates":[]}]}"#, &one),
         ] {
             assert!(parse_seed(answer, refs).is_err(), "{answer}");
         }
-        let fine = format!(r#"{{"records":[{{"ref":"seed:1","candidates":[{ok}]}}]}}"#);
-        assert!(parse_seed(&fine, &one).is_ok());
+    }
+
+    #[test]
+    fn a_candidate_that_breaks_its_schema_is_dropped_alone_with_its_key_and_value() {
+        let ok = r#"{"entity":"A","kind":"person","fact":"A is.","about":"owner"}"#;
+        for (bad, why, key, value) in [
+            (
+                r#"{"entity":"A","kind":"robot","fact":"A","about":"owner"}"#,
+                "candidate kind is unknown",
+                Some("kind"),
+                Value::from("robot"),
+            ),
+            (
+                r#"{"entity":"A","kind":"person","about":"owner"}"#,
+                "candidate lacks entity, kind or fact",
+                Some("fact"),
+                Value::Null,
+            ),
+            (
+                r#"{"entity":"A","kind":"person","fact":"A","confidence":2,"about":"owner"}"#,
+                "candidate confidence is not in [0, 1]",
+                Some("confidence"),
+                Value::from(2),
+            ),
+            (
+                r#"{"entity":"A","kind":"person","fact":"A","valid_from":"May","about":"owner"}"#,
+                "candidate date is not YYYY-MM-DD",
+                Some("valid_from"),
+                Value::from("May"),
+            ),
+            (
+                r#"{"entity":"A","kind":"person","fact":"A","message":1,"about":"owner"}"#,
+                "candidate has an unknown key",
+                Some("message"),
+                Value::Null,
+            ),
+            (
+                r#"{"entity":"A","kind":"person","fact":"A"}"#,
+                "candidate lacks about",
+                Some("about"),
+                Value::Null,
+            ),
+            (
+                r#"{"entity":"A","kind":"person","fact":"A","about":"boss"}"#,
+                "candidate about is unknown",
+                Some("about"),
+                Value::from("boss"),
+            ),
+            (
+                r#"{"entity":7,"kind":"person","fact":"A","about":"owner"}"#,
+                "candidate field is not a string",
+                Some("entity"),
+                Value::from(7),
+            ),
+            ("\"A is.\"", "candidate is not an object", None, Value::Null),
+        ] {
+            let answer =
+                format!(r#"{{"records":[{{"ref":"seed:1","candidates":[{ok},{bad},{ok}]}}]}}"#);
+            let parsed = parse_seed(&answer, &refs(&["seed:1"])).unwrap();
+            assert_eq!(parsed.records[0].len(), 2, "{bad}");
+            assert_eq!(
+                parsed.dropped,
+                vec![Dropped {
+                    why,
+                    key: key.map(str::to_owned),
+                    value,
+                }],
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_ttl_kind_is_absent_and_its_candidate_kept() {
+        let answer = r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"A","kind":"person","fact":"A is.","ttl_kind":"bogus","about":"owner"}]}]}"#;
+        let parsed = parse_seed(answer, &refs(&["seed:1"])).unwrap();
+        assert_eq!(parsed.dropped, Vec::new());
+        assert_eq!(parsed.records[0][0].ttl_kind, None);
+    }
+
+    #[test]
+    fn a_dropped_value_never_carries_long_text() {
+        let long = "a".repeat(MAX_SHOWN_CHARS + 1);
+        let bad = json!({"entity": "A", "kind": long, "fact": "A", "about": "owner"});
+        let answer = json!({"records": [{"ref": "seed:1", "candidates": [bad]}]}).to_string();
+        let parsed = parse_seed(&answer, &refs(&["seed:1"])).unwrap();
+        assert_eq!(parsed.dropped[0].value, Value::Null);
     }
 
     #[test]
@@ -676,16 +845,31 @@ mod tests {
         assert_eq!(history.summary, "Ada moved.");
         assert_eq!(history.candidates[0].message, Some(2));
         assert_eq!(history.candidates[0].attribute, None);
-        assert!(parse_history(answer, 1).is_err());
-        assert!(parse_history(r#"{"summary":"","candidates":[]}"#, 1).is_err());
-        assert!(
-            parse_history(
-                r#"{"summary":"s","candidates":[{"entity":"A","kind":"person","fact":"A","about":"owner"}]}"#,
-                1
-            )
-            .is_err()
+        assert_eq!(history.dropped, Vec::new());
+        let outside = parse_history(answer, 1).unwrap();
+        assert_eq!(outside.candidates, Vec::new());
+        assert_eq!(
+            outside.dropped[0].json(),
+            json!({"why": "candidate names a message not in the transcript", "key": "message",
+                "value": 2})
         );
-        assert!(parse_history(r#"{"summary":"s","candidates":[],"x":1}"#, 1).is_err());
+        let unnumbered = parse_history(
+            r#"{"summary":"s","candidates":[{"entity":"A","kind":"person","fact":"A","about":"owner"}]}"#,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            unnumbered.dropped[0].why,
+            "candidate lacks its message number"
+        );
+        for answer in [
+            r#"{"summary":"","candidates":[]}"#,
+            r#"{"candidates":[]}"#,
+            r#"{"summary":"s","candidates":[],"x":1}"#,
+            r#"{"summary":"s","candidates":"none"}"#,
+        ] {
+            assert!(parse_history(answer, 1).is_err(), "{answer}");
+        }
     }
 
     #[test]
