@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only); the amendment of 2026-12-13 below (the bot pushes of gen.yml and backport.yml with the org's GitHub App, which also makes the release refs of cut.yml and release-gate.yml)
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)
 
@@ -267,15 +267,43 @@ pull request. A pull request from a fork gets a read-only token on its events, s
 runs the workflow by hand with its number. The bot is a short script of the workflow, not an
 action from the marketplace: it needs `git` and `gh` only, and keeps the rules above in one place.
 
-**Tokens.** Everything runs with the workflow's own token, no app key or personal token in the
-repository's secrets. A tag, a branch or a pull request made with that token starts no workflow,
-so each run starts what the event would have: `release.yml` at the new tag (it accepts
-`workflow_dispatch` at a tag `v*` and refuses any other ref), and `ci.yml` and `assurance.yml` at
-a backport branch (a cut's head is `main`'s commit, whose `ci.yml` checks come from its push; the
-cut starts `assurance.yml` at `main`). The checks of such a run are on the head commit, which the
-pull request shows. The pull requests need the setting "Allow GitHub Actions to create and approve
-pull requests" of the organization and the repository; no ruleset requires an approval, so the
-approving half of the setting grants nothing more.
+**Tokens.** The nightly's tag, the cut's pull request and the reading calls use the workflow's own
+token; `gen.yml` and `backport.yml` push with the App's token of the amendment of 2026-12-13
+below, and the release refs are made as the next paragraph says. No personal token is in the
+repository's secrets. A tag or a pull request made with the workflow token starts no workflow, so
+each run starts what the event would have: `nightly.yml` starts `release.yml` at its tag (it
+accepts `workflow_dispatch` at a tag `v*` and refuses any other ref), and the cut starts
+`assurance.yml` at `main` (a cut's head is `main`'s commit, whose `ci.yml` checks come from its
+push). The checks of such a run are on the head commit, which the pull request shows. The pull
+requests need the setting "Allow GitHub Actions to create and approve pull requests" of the
+organization and the repository; no ruleset requires an approval, so the approving half of the
+setting grants nothing more.
+
+**Release refs.** The workflow token can never create a ref whose `.github/workflows` differ from
+`main`'s, as a new release branch or a candidate after a backported workflow change may. So
+`cut.yml` creates `release/0.M`, and `release-gate.yml` (job `candidate`) creates the candidate's
+tag object and its ref, with an installation token of the organization's GitHub App paseka-bot,
+made as in the amendment of 2026-12-13 with `contents: write` and `workflows: write`; the
+paseka-bot installation needs Contents RW and Workflows RW on the repository. Each job takes that
+token only for these calls. A ref the App makes starts workflows by its push: the candidate's tag
+starts `release.yml`, so `candidate` dispatches nothing; the creation of `release/0.M` runs
+`release-gate.yml` at the commit of the tag it starts at, whose `candidate` tags nothing since a
+tag `v*` names that head (the merged cut's push cancels it while it runs). A token that cannot be
+made, or a ref call that fails, fails the run with an error naming the call, the ref and the sha
+and the commands that make the ref by hand with a maintainer's `gh` login
+(`ci/release_cycle.py ref-failure`). The branch, after which the cut is run again:
+
+```sh
+gh api repos/<owner>/<repo>/git/refs -f ref=refs/heads/release/0.M -f sha=<commit of the base tag>
+```
+
+The candidate, whose push starts `release.yml`:
+
+```sh
+object=$(gh api repos/<owner>/<repo>/git/tags -f tag=v0.M.P-rc.N -f message=v0.M.P-rc.N \
+  -f object=<commit> -f type=commit --jq .sha)
+gh api repos/<owner>/<repo>/git/refs -f ref=refs/tags/v0.M.P-rc.N -f sha="$object"
+```
 
 **The canary** (`deploy/canary/paseka-canary.py`, `docs/runbooks/canary.md`). A script with a
 user timer at about 04:00 and a report timer at about 08:00, kept in this repository as an option
@@ -298,8 +326,9 @@ updated, restored or failed; no new event kind is needed.
 ## Amendment 2026-12-13: the bot pushes with the org's GitHub App
 
 The owner's decision in chat on 2026-12-13 (msg 19432). It replaces the paragraph **Tokens** of
-the amendment of 2026-12-08 for `gen.yml` and `backport.yml`; `cut.yml`, `nightly.yml` and
-`release-gate.yml` keep the workflow's own token.
+the amendment of 2026-12-08 for `gen.yml` and `backport.yml`; `cut.yml` and `release-gate.yml`
+use the same App for their release refs only (paragraph **Release refs** there), and
+`nightly.yml` keeps the workflow's own token.
 
 A push made with the workflow token to a branch with an open pull request started that pull
 request's workflows as `github-actions[bot]`, and each run waited for a maintainer's approval
@@ -313,6 +342,6 @@ scoped to this repository and to the permissions its step needs (`contents: writ
 (checkout, comments, issues, `assurance.yml`). Pushes and pull requests made with the App's
 token start workflows as any other does, so `gen.yml` no longer asks the worker for a commit of
 its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `assurance.yml`,
-which has no `pull_request` trigger. The App has no `workflows` permission, so a backport that
-changes `.github/workflows` still fails its push and opens an issue. A fork's pull request gets
-no secrets: its backport is still run by hand.
+which has no `pull_request` trigger. The backport's token asks for no `workflows` permission, so
+a backport that changes `.github/workflows` still fails its push and opens an issue. A fork's pull
+request gets no secrets: its backport is still run by hand.
