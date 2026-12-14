@@ -992,7 +992,7 @@ pub struct MergeRecord {
     pub from: EntityId,
     /// The entity it was merged into.
     pub into: EntityId,
-    /// Their kind.
+    /// The kind of `from`, which `into` shares unless [`Store::merge_owner_namesake`] wrote it.
     pub kind: EntityKind,
     /// The transaction time of the merge.
     pub at: UnixTime,
@@ -1523,12 +1523,44 @@ impl Store {
         origin: &MergeOrigin,
         at: UnixTime,
     ) -> Result<Merged, StoreError> {
+        self.merge_pair(from, into, origin, at, false)
+    }
+
+    /// Merges the owner's namesake `from` into [`OWNER`] as [`Store::merge_entities`] does,
+    /// also when `from` is of a kind a name does not identify ([`EntityKind::is_identity`]) and
+    /// [`OWNER`] a person. Only the owner's namesakes command and the replay of its decisions
+    /// ask for this merge. `from` keeps its kind, so [`Store::unmerge`] restores it as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::merge_entities`], two kinds included unless the pair is as above.
+    pub fn merge_owner_namesake(
+        &mut self,
+        from: &EntityId,
+        origin: &MergeOrigin,
+        at: UnixTime,
+    ) -> Result<Merged, StoreError> {
+        self.merge_pair(from, &EntityId(OWNER.to_owned()), origin, at, true)
+    }
+
+    fn merge_pair(
+        &mut self,
+        from: &EntityId,
+        into: &EntityId,
+        origin: &MergeOrigin,
+        at: UnixTime,
+        namesake: bool,
+    ) -> Result<Merged, StoreError> {
         if from == into {
             return invalid(format!("entity {}: cannot merge into itself", from.0));
         }
         let tx = Unit::begin(&self.conn)?;
         let (asked_from, asked_into) = (live_entity(&tx, from)?, live_entity(&tx, into)?);
-        if asked_from.kind != asked_into.kind {
+        let across = namesake
+            && into.0 == OWNER
+            && asked_into.kind == EntityKind::Person
+            && !asked_from.kind.is_identity();
+        if asked_from.kind != asked_into.kind && !across {
             return invalid(format!(
                 "entity {} is a {}, entity {} a {}: only one kind merges",
                 from.0, asked_from.kind, into.0, asked_into.kind
@@ -1537,9 +1569,16 @@ impl Store {
         let decision = owner_asked(origin)
             .then(|| {
                 merge_payload(
-                    asked_from.kind,
-                    (asked_from.name.as_str(), asked_from.aliases.as_slice()),
-                    (asked_into.name.as_str(), asked_into.aliases.as_slice()),
+                    (
+                        asked_from.kind,
+                        asked_from.name.as_str(),
+                        asked_from.aliases.as_slice(),
+                    ),
+                    (
+                        asked_into.kind,
+                        asked_into.name.as_str(),
+                        asked_into.aliases.as_slice(),
+                    ),
                 )
             })
             .transpose()?;
@@ -4126,9 +4165,12 @@ fn journal_keys(c: &Connection, j: &Journal) -> Result<Value, StoreError> {
     let now =
         load_entity(c, into)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", into.0)))?;
     merge_payload(
-        j.record.kind,
-        (j.from_name.as_str(), j.from_aliases.as_slice()),
-        (now.name.as_str(), j.into_aliases.as_slice()),
+        (
+            j.record.kind,
+            j.from_name.as_str(),
+            j.from_aliases.as_slice(),
+        ),
+        (now.kind, now.name.as_str(), j.into_aliases.as_slice()),
     )
 }
 
