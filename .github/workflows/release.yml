@@ -6,9 +6,10 @@ name: Release
 # pre-release, which only channel nightly installs; a plain v0.M.P is the weekly release, which
 # GitHub marks latest and channel stable installs. Job `installed` then installs the published
 # release clean on a fresh runner by the README's command. A tag that a workflow makes with its
-# token starts no workflow by its push, so workflows nightly.yml and release-gate.yml (job
-# `candidate`) start this one at their tag by workflow_dispatch; a run at a ref that is no tag v*
-# fails in the guard. Nothing else starts this workflow.
+# own token starts no workflow by its push, so nightly.yml starts this one at its tag by
+# workflow_dispatch; release-gate.yml (job `candidate`) makes its tag with the paseka-bot App's
+# token, whose push starts this one. A run at a ref that is no tag v* fails in the guard. Nothing
+# else starts this workflow.
 on:
   push:
     tags: ["v*"]
