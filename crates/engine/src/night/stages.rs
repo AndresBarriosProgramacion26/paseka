@@ -1,6 +1,7 @@
 //! One night run (ADR-0078 sections 2 to 6): stage b clears the forget queue, stage a sorts the
-//! seedbed, stage c sorts the history of the configured archive sources into the garden and its
-//! session summaries into the forest (ADR-0079), all within the spend limit, stage d judges
+//! seedbed, stage c has the archive pull the engine's dialogue and sorts the history of the
+//! configured archive sources into the garden and its session summaries into the forest
+//! (ADR-0079), all within the spend limit, stage d judges
 //! the new facts the garden hinted within a spend limit of its own (ADR-0096), and stage e judges
 //! the pairs of entities that may be one within another (ADR-0178); or, with `--dry-run`, the
 //! same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
@@ -217,6 +218,11 @@ pub struct Totals {
     /// Calls to the garden, the archive or the gateway sent again after a `busy` answer or a
     /// lost connection.
     pub repeated: u64,
+    /// Dialogue items the archive's pull before stage c put.
+    pub pulled: u64,
+    /// Why that pull failed, with the archive's `sync_error`; stage c then read the archive as it
+    /// was.
+    pub pull_error: Option<String>,
 }
 
 impl Totals {
@@ -275,6 +281,10 @@ impl Totals {
             line.push_str(": ");
             line.push_str(why);
         }
+        if let Some(why) = &self.pull_error {
+            line.push_str("; archive pull failed: ");
+            line.push_str(why);
+        }
         line
     }
 
@@ -325,6 +335,8 @@ impl Totals {
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
         total["repeated"] = self.repeated.into();
+        total["pulled"] = self.pulled.into();
+        total["pull_error"] = self.pull_error.clone().into();
         total
     }
 }
@@ -1278,6 +1290,7 @@ impl Night<'_> {
                 .save(&dir)
                 .map_err(|e| format!("{}: {e}", dir.join(state::CURSOR).display()))
         };
+        self.pull(&archive);
         let stop = self.walk(&garden, &archive, &mut cursor, &save);
         let sources = &self.settings.sources;
         self.totals.waiting = sources
@@ -1289,6 +1302,30 @@ impl Night<'_> {
             Stop::Done if self.totals.waiting > 0 => Ok(Stop::DoneWithFailures),
             stop => Ok(stop),
         }
+    }
+
+    /// Has the archive pull the engine's dialogue, so the walk reads it up to the run's start. A
+    /// pull is idempotent, so it is sent again after either failure. A failed pull is kept with
+    /// the archive's `sync_error` in `pull_error`, and the walk reads the archive as it is.
+    fn pull(&mut self, archive: &Archive) {
+        let mut errors = Vec::new();
+        match self.send(Repeat::Always, || archive.sync()) {
+            Ok(pulled) => {
+                self.totals.pulled = pulled.put;
+                if pulled.synced {
+                    return;
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+        match self.send(Repeat::Always, || archive.health()) {
+            Ok(health) => errors.extend(health.sync_error.map(|e| format!("sync_error: {e}"))),
+            Err(e) => errors.push(format!("health: {e}")),
+        }
+        if errors.is_empty() {
+            errors.push("not synced, and health names no sync_error".to_owned());
+        }
+        self.totals.pull_error = Some(errors.join("; "));
     }
 
     /// Walks every source: first the failed sessions and parts of closed windows, then the
