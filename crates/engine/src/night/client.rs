@@ -44,6 +44,19 @@ impl Error {
             Self::Unreachable(..) => None,
         }
     }
+
+    /// Whether the daemon answered `503 busy`: the store was busy or locked, and nothing of
+    /// the failed unit of work was applied.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        matches!(self, Self::Rejected { status: 503, code, .. } if code == "busy")
+    }
+
+    /// Whether the connection was lost before the whole answer.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        matches!(self, Self::Unreachable(_, e) if e.lost())
+    }
 }
 
 impl fmt::Display for Error {

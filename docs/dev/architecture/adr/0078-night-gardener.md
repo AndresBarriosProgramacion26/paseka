@@ -128,8 +128,21 @@ name and kind the model gave it (C7 0.21.0). The garden screens no text (ADR-015
 A session malformed in three runs is given up: the cursor passes it and the report names it, so
 one bad session cannot hold a source back forever; its items stay in the archive.
 
-A gateway error (`quota_exhausted`, `unavailable`, `overloaded`, a cut stream, a timeout) stops
-the run with exit 1; what was done stays done.
+A call the garden answers `503 busy`, and a call to the garden, the archive or the gateway whose
+connection is reset, breaks or ends before the whole answer, is sent again after 1, 2, 4, 8 and
+16 s: at most 6 tries and 31 s of waiting (the tests set a smaller base). A garden or archive
+call is sent again only where a repeat applies nothing twice: the reads (`seedbed_take`,
+`forget_take`, `reconcile_take`, `merge_take`, `list`), `seedbed_done` (a processed record
+answers its stored outcomes), `forget_done` (a taken row changes nothing), `reconcile_done` (a
+judged fact answers its stored outcomes; the repeat leaves out the judge's counts, which the
+garden adds before the items, so they may be lost but never counted twice) and `forest_put` (an
+equal record answers `duplicate`) after either failure; `propose` after `busy` only, since a lost
+answer may have recorded a refusal; `merge_done` never, since each call adds a verdict row per
+pair. A failed try of a model call charges nothing. The `total` line counts the repeats in
+`repeated`, and the summary shows them when there are any. Any other gateway error
+(`quota_exhausted`, `unavailable`, `overloaded`, a timeout), any other failure of the garden or
+the archive, and the last failure of the tries stop the run with exit 1, the error in the
+summary with the number of tries; what was done stays done.
 
 The prompt estimate is `ceil(ascii / 3.5 + other / 2)` characters, since Cyrillic text takes
 about two characters per token where English takes about four.
@@ -168,7 +181,7 @@ Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are th
 
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
 digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> tokens <in>/<out> usd <x>
-in <s> s`.
+[repeated <n>] in <s> s`.
 
 ### 6. Money
 

@@ -103,8 +103,11 @@ Expected: the start returns once the run ends; the journal's last line is
 dropped <n> cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report
 <file>`. `<stop>` is `done`; `done_with_failures` when every stage ran to its end but `waiting`
 sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
-when the budget ran out first. All three are clean ends with exit 0. `failed` (exit 1) names the
-daemon or the gateway error; what was done before it stays done.
+when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
+connection to the garden, the archive or the gateway lost before the answer are sent again, at
+most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
+`failed` (exit 1) names the daemon or the gateway error, with `after <n> tries` when the tries ran
+out; what was done before it stays done.
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.

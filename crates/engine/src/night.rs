@@ -22,7 +22,9 @@ use paseka_contracts::routes;
 
 use crate::config::{self, Config, Fault, Setting};
 
-pub use stages::{GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, Totals, merge_pass, run};
+pub use stages::{
+    GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, TRIES, Totals, merge_pass, run,
+};
 
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {
@@ -140,6 +142,8 @@ pub const DEFAULT_ROLES: [&str; 2] = ["user", "assistant"];
 pub const DEFAULT_MESSAGE_CHARS: usize = 3_000;
 /// Least and most [`MESSAGE_CHARS`].
 pub const MESSAGE_CHARS_RANGE: (usize, usize) = (200, 16_384);
+/// Default [`Settings::retry_base`].
+pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
 
 /// The settings of a run.
 #[derive(Debug, Clone)]
@@ -178,6 +182,8 @@ pub struct Settings {
     pub roles: Vec<String>,
     /// Most characters of one history message.
     pub message_chars: usize,
+    /// The wait before the first repeat of a call; each later wait doubles it.
+    pub retry_base: Duration,
 }
 
 impl Settings {
@@ -280,6 +286,7 @@ impl Settings {
             separator,
             roles,
             message_chars,
+            retry_base: DEFAULT_RETRY_BASE,
         })
     }
 }
