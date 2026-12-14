@@ -736,13 +736,17 @@ One command, as `<PASEKA_USER>`, at any time from step 2.5 on:
 
 It needs no root. Before it changes anything it checks `<CONFIG_HOME>/paseka/paseka.toml`, the
 `[inbox] root` it names with its `events.sqlite3`, that it can write both, that `<OLD_UNIT>`
-loads, and whether `paseka-hive-mcp.service` is installed. Then, in order:
+loads, and whether `paseka-hive-mcp.service` and `paseka-uncertain.timer` are installed. Then, in
+order:
 
 1. `systemctl --user disable --now paseka-tg.service paseka-inbox.service paseka-engine.service
-   paseka-hive-mcp.service`: the owner bot's poller and `paseka-inbox` stop, which releases
-   `consumer.lock`, and nothing of paseka serves the hive tools any more. On a host without
+   paseka-hive-mcp.service paseka-uncertain.timer`: the owner bot's poller and `paseka-inbox` stop,
+   which releases `consumer.lock`, nothing of paseka serves the hive tools any more, and no alerter
+   tells the owner every 24 h that the stopped inbox cannot be read. On a host without
    `paseka-hive-mcp.service` (its `LoadState` `not-found`, item 4.6 never set up) the script prints
-   `skipped paseka-hive-mcp.service: not installed` and stops and disables the other three.
+   `skipped paseka-hive-mcp.service: not installed` and leaves it out; on a host without
+   `paseka-uncertain.timer` it prints `skipped paseka-uncertain.timer: not installed` and leaves it
+   out. An empty `LoadState` of either is a `check` failure.
 2. `inbox.deliver = false` in `paseka.toml`, so a paseka unit started by hand serves C1 only.
 3. `<LIVE_ROOT>/ENABLED` created when it is missing, since the old consumer checks it at its start.
 4. `systemctl --user enable --now <OLD_UNIT>`: its consumer takes the lock at its start, and its
@@ -751,10 +755,6 @@ loads, and whether `paseka-hive-mcp.service` is installed. Then, in order:
 It deletes nothing: the inbox root, the engine journal, the secrets, the binaries, the units and
 the drop-ins stay (in case (a) `live-root.conf` of 2.5; in case (b) there is none). A second run
 changes nothing more.
-
-It leaves `paseka-uncertain.timer` enabled, whose alerter would tell the owner every 24 h that the
-inbox cannot be read. Right after the script, as `<PASEKA_USER>`:
-`systemctl --user disable --now paseka-uncertain.timer`.
 
 In case (gate) nothing in the gate changes: the old runtime keeps its own credential and reaches
 the facade again once `paseka-tg` has stopped. The script acts on user units only; in case (b) the
@@ -771,7 +771,7 @@ Expected: `ActiveState=inactive`, `UnitFileState=disabled`. The unit file and it
 Expected output:
 
 ```text
-stopped and disabled paseka-tg.service paseka-inbox.service paseka-engine.service paseka-hive-mcp.service
+stopped and disabled paseka-tg.service paseka-inbox.service paseka-engine.service paseka-hive-mcp.service paseka-uncertain.timer
 set inbox.deliver = false in <CONFIG_HOME>/paseka/paseka.toml
 unchanged <LIVE_ROOT>/ENABLED
 enabled and started <OLD_UNIT>
@@ -781,18 +781,19 @@ exit 0
 Then:
 
 ```sh
-systemctl --user show -p Id -p ActiveState -p UnitFileState <OLD_UNIT> paseka-inbox.service
+systemctl --user show -p Id -p ActiveState -p UnitFileState <OLD_UNIT> paseka-inbox.service \
+  paseka-uncertain.timer
 lslocks -o COMMAND,PID,TYPE,PATH | grep -F '<LIVE_ROOT>/consumer.lock'
 ~/.local/bin/paseka status; echo "exit $?"
 ```
 
-Expected: `<OLD_UNIT>` `active` and `enabled`, `paseka-inbox.service` `inactive` and `disabled`;
-`paseka status` reads `hive-mcp: down ...: connect: Connection refused` when item 4.6 was set up
-(`hive-mcp: not configured` when it was not), which never changes its exit status;
-within a minute one lock line whose PID is in `<OLD_UNIT>`'s control group; `paseka status` reads
-`inbox: down` and `engine: down` and exits 1, in case (b) once the system engine is stopped
-(before that, `inbox: down`, `engine: up` and `channel: down: no channel holds inbox_turns`,
-exit 1); the live bot answers from the old runtime.
+Expected: `<OLD_UNIT>` `active` and `enabled`, `paseka-inbox.service` and `paseka-uncertain.timer`
+`inactive` and `disabled`; `paseka status` reads `hive-mcp: down ...: connect: Connection
+refused` when item 4.6 was set up (`hive-mcp: not configured` when it was not), which never changes
+its exit status; within a minute one lock line whose PID is in `<OLD_UNIT>`'s control group;
+`paseka status` reads `inbox: down` and `engine: down` and exits 1, in case (b) once the system
+engine is stopped (before that, `inbox: down`, `engine: up` and `channel: down: no channel holds
+inbox_turns`, exit 1); the live bot answers from the old runtime.
 
 Pass: exit 0 and the old consumer holds the lock. Fail: one stderr line `rollback.sh: <step>:
 <reason>`. A `check` failure changed nothing: fix the named cause and run the command again. A
