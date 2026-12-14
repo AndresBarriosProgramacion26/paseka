@@ -735,14 +735,14 @@ impl Night<'_> {
         (batches, straight)
     }
 
-    fn take(&mut self, garden: &Garden, after: Option<String>) -> Result<Vec<SeedRecord>, Fail> {
+    fn take(&mut self, garden: &Garden, after: Option<&str>) -> Result<Vec<SeedRecord>, Fail> {
         #[allow(clippy::cast_precision_loss)]
         let until = Some(self.started as f64);
         self.send(Repeat::Always, || {
             garden.seedbed_take(&SeedbedTakeRequest {
                 limit: Some(MAX_SEED_BATCH as u64),
                 until,
-                after: after.clone(),
+                after: after.map(str::to_owned),
             })
         })
         .map(|r| r.records)
@@ -755,7 +755,7 @@ impl Night<'_> {
             if self.budget.exhausted() {
                 return Ok(Stop::SpendLimit);
             }
-            let page = self.take(&garden, after.clone())?;
+            let page = self.take(&garden, after.as_deref())?;
             let Some(last) = page.last() else {
                 return Ok(Stop::Done);
             };
@@ -887,7 +887,7 @@ impl Night<'_> {
         let mut estimate = Estimate::default();
         let mut after = None;
         loop {
-            let page = self.take(&garden, after.clone())?;
+            let page = self.take(&garden, after.as_deref())?;
             let Some(last) = page.last() else { break };
             after = Some(last.r#ref.clone());
             estimate.items += page.len() as u64;
@@ -1053,7 +1053,7 @@ impl Night<'_> {
         self.judge_model = None;
         let stop = self.judge_walk(&garden);
         self.spender = Spender::Extraction;
-        let flushed = self.judge_done(&garden, Vec::new()).map(drop);
+        let flushed = self.judge_done(&garden, &[]).map(drop);
         let stop = stop?;
         flushed?;
         Ok(stop)
@@ -1130,7 +1130,7 @@ impl Night<'_> {
         };
         self.totals.judge_dropped += answer.dropped;
         line["dropped"] = answer.dropped.into();
-        let done = self.judge_done(garden, answer.judged)?;
+        let done = self.judge_done(garden, &answer.judged)?;
         let count = |what: ReconcileApplied| {
             done.iter()
                 .flat_map(|i| &i.outcomes)
@@ -1162,7 +1162,7 @@ impl Night<'_> {
     fn judge_done(
         &mut self,
         garden: &Garden,
-        items: Vec<ReconcileJudged>,
+        items: &[ReconcileJudged],
     ) -> Result<Vec<crate::wire::c7::ReconcileDoneItem>, Fail> {
         let mut stats = self.judge_stats.wire();
         if items.is_empty() && stats.is_none() {
@@ -1174,7 +1174,7 @@ impl Night<'_> {
         let answer = self.send(Repeat::Always, || {
             garden.reconcile_done(&ReconcileDoneRequest {
                 judge: label.clone(),
-                items: items.clone(),
+                items: items.to_vec(),
                 stats: stats.take(),
             })
         })?;
