@@ -421,12 +421,17 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    same upload to the intake's report path, and it is listed by `sent`.
 10. **A failed paseka unit.** Every failure of a paseka service reaches the owner inbox as a C1
     `unit_failed` event (ADR-0097 section 6). With `feedback.share = ask`, the install's one
-    question being the opt-in, it becomes an anonymous report the owner is offered:
+    question being the opt-in, it becomes an anonymous report the owner is offered, but only
+    while `feedback.endpoint` is on and `feedback.issue_link` is off: with the endpoint off or
+    the issue link on nothing is read or built, and a unit report already stored never gets an
+    issue link:
     - **Source.** `paseka-feedback digest` (the owner's `/feedback`) reads the events of
       `events.sqlite3` in `inbox.root` read-only, from its own cursor of the store's rows, those of
       the last 7 days only. It is the one record of every failure, of the user and the system
       units alike; the alert unit writes nothing else unless the inbox refused the event. With
-      `share = off` or no `inbox.root` nothing is read.
+      `share = off` or no `inbox.root` nothing is read. A row whose payload does not parse is
+      passed over for good. An inbox that cannot be read is one line beside the batch summary;
+      it never takes the summary away.
     - **What it holds.** `context.unit`, built through section 6's `outward.rs`: the unit's name
       when it is one of paseka's own services, else `other` (a template's instance and any other
       unit alike); the service manager's result from a fixed set, else `other`; an error class from
@@ -441,8 +446,8 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
       `digest` offers at most two, so each fits the owner's reply; the rest wait for the next one.
     - **Consent and transport** are those of every report: a pending document the owner sends with
       `/feedback send <hash>` or declines with `/feedback no <hash>`, rebuilt through
-      `outward.rs` before approval and upload, delivered only to `feedback.endpoint` as the other
-      reports are (ADR-0137), never under `auto` and never without the owner's yes.
+      `outward.rs` before approval and upload, delivered only to `feedback.endpoint` (ADR-0137),
+      never as a GitHub issue, never under `auto` and never without the owner's yes.
 
 ### 9. Transport
 

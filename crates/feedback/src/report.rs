@@ -634,10 +634,14 @@ fn percent(text: &str) -> String {
 }
 
 /// The link that opens a new issue filled from the approved report's bytes: the story and a
-/// short summary of the context, never the picked messages, at most [`ISSUE_URL_CHARS`].
-pub fn issue_url(bytes: &[u8]) -> Result<String, String> {
+/// short summary of the context, never the picked messages, at most [`ISSUE_URL_CHARS`]; none for
+/// a unit failure's report, which leaves only to `feedback.endpoint` (ADR-0127 section 8.10).
+pub fn issue_url(bytes: &[u8]) -> Result<Option<String>, String> {
     let report: c14::Report =
         serde_json::from_slice(bytes).map_err(|e| format!("not a C14 report: {e}"))?;
+    if report.context.unit.is_some() {
+        return Ok(None);
+    }
     let s = &report.story;
     let title = if s.title.is_empty() {
         format!("Bug report {}", &report.header.report_id[..8])
@@ -678,7 +682,7 @@ pub fn issue_url(bytes: &[u8]) -> Result<String, String> {
         let body: String = chars.iter().collect();
         let url = format!("{head}{}", percent(&body));
         if url.len() <= ISSUE_URL_CHARS || chars.is_empty() {
-            return Ok(url);
+            return Ok(Some(url));
         }
         let keep = chars.len() * 9 / 10;
         chars.truncate(keep.saturating_sub(1));

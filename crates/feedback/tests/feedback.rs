@@ -438,7 +438,7 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
     let (sent, path) =
         batch::export(&mut store, &s, Some(&doc.sha256[..8]), None, NOON + 140_000).unwrap();
     assert_eq!(fs::read(path).unwrap(), doc.bytes);
-    let url = report::issue_url(&sent.bytes).unwrap();
+    let url = report::issue_url(&sent.bytes).unwrap().unwrap();
     assert!(url.starts_with(report::ISSUE_URL), "{url}");
     assert!(url.len() <= report::ISSUE_URL_CHARS);
     assert!(url.contains("Accounts%20were%20not%20listed"), "{url}");
@@ -532,14 +532,6 @@ fn state_of(store: &Store, sha: &str) -> String {
 fn an_approved_batch_is_uploaded_byte_for_byte_and_becomes_sent() {
     use paseka_feedback::upload;
     let (dir, mut s, mut store, bytes, sha) = approved_batch("upload-ok");
-    let (endpoint, taken) = fake_intake(|body| {
-        let sha = paseka_feedback::sha256_hex(body);
-        (
-            201,
-            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
-        )
-    });
-    s.endpoint = Some(endpoint);
     // A second /feedback send of the same hash: the approval stands.
     batch::answer(&mut store, &sha[..8], Answer::Approve, NOON + 135_000).unwrap();
     let (done, failed) =
@@ -740,6 +732,11 @@ fn seconds(ms: i64) -> f64 {
     ms as f64 / 1000.0
 }
 
+/// A loopback intake no test of an offer contacts: the endpoint on, so unit reports may be built.
+fn intake_on() -> Option<paseka_feedback::config::Endpoint> {
+    paseka_feedback::config::Endpoint::parse("http://127.0.0.1:9/paseka-intake").unwrap()
+}
+
 /// The PO's test: a failure whose journal tail holds a name, an email, a home path and a chat id
 /// gives a report with none of them, and the intake receives exactly the approved bytes.
 #[test]
@@ -765,6 +762,14 @@ fn a_unit_failure_report_holds_no_personal_data_and_leaves_as_approved() {
         seconds(NOON),
     );
     s.inbox = Some(root);
+    let (endpoint, taken) = fake_intake(|body| {
+        let sha = paseka_feedback::sha256_hex(body);
+        (
+            201,
+            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
+        )
+    });
+    s.endpoint = Some(endpoint);
     let mut store = Store::open(&s.dir).unwrap();
     let offered = unit::offer(&mut store, &s, "v0.1.0-test", NOON + 60_000).unwrap();
     assert_eq!(offered.len(), 1);
@@ -844,6 +849,7 @@ fn a_unit_failure_report_holds_no_personal_data_and_leaves_as_approved() {
         got.head
     );
     assert_eq!(state_of(&store, &doc.sha256), "sent");
+    assert_eq!(report::issue_url(&approved.bytes).unwrap(), None);
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -873,6 +879,7 @@ fn a_unit_failure_is_offered_once_per_signature_and_build() {
     );
     crash("e1", NOON);
     s.inbox = Some(root.clone());
+    s.endpoint = intake_on();
     let mut store = Store::open(&s.dir).unwrap();
     let first = unit::offer(&mut store, &s, "v0.1.0-a", NOON + 1_000).unwrap();
     assert_eq!(
@@ -915,11 +922,11 @@ fn a_unit_failure_is_offered_once_per_signature_and_build() {
 }
 
 /// With `feedback.share = off` nothing is built and the inbox is not read: a broken inbox store
-/// is no error until sharing is on.
+/// is no error until sharing is on, and then one line of the digest.
 #[test]
 fn with_share_off_no_unit_report_is_built_and_the_inbox_is_not_read() {
     use paseka_feedback::config::Share;
-    use paseka_feedback::unit;
+    use paseka_feedback::{text, unit};
     let (dir, mut s) = fresh("unit-off");
     let root = dir.join("inbox");
     unit_failed(
@@ -929,6 +936,7 @@ fn with_share_off_no_unit_report_is_built_and_the_inbox_is_not_read() {
         seconds(NOON),
     );
     s.inbox = Some(root.clone());
+    s.endpoint = intake_on();
     s.share = Share::Off;
     let mut store = Store::open(&s.dir).unwrap();
     assert_eq!(
@@ -946,7 +954,99 @@ fn with_share_off_no_unit_report_is_built_and_the_inbox_is_not_read() {
         .unwrap();
     assert_eq!(docs, 0);
     s.share = Share::Ask;
-    assert!(unit::offer(&mut store, &s, "v0.1.0-a", NOON + 3_000).is_err());
+    let out = text::digest(&mut store, &s, "v0.1.0-a", NOON + 3_000).unwrap();
+    assert!(out.starts_with(text::UNIT_UNREAD), "{out}");
+    assert!(out.contains("events.sqlite3"), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A unit report leaves only to `feedback.endpoint`: with the endpoint off, or with the issue
+/// link on, a failure in the inbox builds no document and the digest offers no report.
+#[test]
+fn a_unit_report_is_built_only_when_it_can_leave_to_the_endpoint_alone() {
+    use paseka_feedback::text;
+    for issue_link in [false, true] {
+        let (dir, mut s) = fresh(if issue_link {
+            "unit-issue-link"
+        } else {
+            "unit-endpoint-off"
+        });
+        let root = dir.join("inbox");
+        unit_failed(
+            &root,
+            "e1",
+            &json!({"unit": "paseka-engine.service", "host": "h", "result": "exit-code", "journal": ""}),
+            seconds(NOON),
+        );
+        s.inbox = Some(root);
+        if issue_link {
+            s.endpoint = intake_on();
+            s.issue_link = true;
+        }
+        let mut store = Store::open(&s.dir).unwrap();
+        let out = text::digest(&mut store, &s, "v0.1.0-a", NOON + 1_000).unwrap();
+        assert_eq!(out, "nothing new to offer\n", "issue link {issue_link}");
+        let docs: i64 = store
+            .conn
+            .query_row("SELECT count(*) FROM doc", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(docs, 0, "issue link {issue_link}");
+        drop(store);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// A malformed `unit_failed` row is passed over for good and the valid one after it is offered;
+/// an inbox that cannot be read is one line beside the batch summary.
+#[test]
+fn a_broken_inbox_row_or_store_leaves_the_batch_summary_standing() {
+    use paseka_feedback::text;
+    const SUMMARY: &str = "What is inside: paseka feedback preview --json";
+    let (dir, mut s, mut store) = store_with_cases("unit-broken");
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "bad",
+        &json!({"unit": "paseka-engine.service"}),
+        seconds(NOON),
+    );
+    unit_failed(
+        &root,
+        "good",
+        &json!({"unit": "paseka-garden.service", "host": "h", "result": "exit-code", "journal": ""}),
+        seconds(NOON + 1_000),
+    );
+    s.inbox = Some(root);
+    s.endpoint = intake_on();
+    let out = text::digest(&mut store, &s, "v0.1.0-a", NOON + 120_000).unwrap();
+    assert!(out.contains(SUMMARY), "{out}");
+    assert!(
+        out.contains("unit paseka-garden.service, result exit-code"),
+        "{out}"
+    );
+    assert!(!out.contains(text::UNIT_UNREAD), "{out}");
+    let reports: i64 = store
+        .conn
+        .query_row("SELECT count(*) FROM doc WHERE kind = 'report'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(reports, 1);
+    let again = text::digest(&mut store, &s, "v0.1.0-a", NOON + 130_000).unwrap();
+    assert!(again.contains(SUMMARY), "{again}");
+    assert!(!again.contains("A paseka service failed."), "{again}");
+    assert!(!again.contains(text::UNIT_UNREAD), "{again}");
+
+    s.inbox = Some(dir.join("no-inbox"));
+    let missing = text::digest(&mut store, &s, "v0.1.0-a", NOON + 140_000).unwrap();
+    assert!(missing.contains(SUMMARY), "{missing}");
+    let unread: Vec<&str> = missing
+        .lines()
+        .filter(|l| l.starts_with(text::UNIT_UNREAD))
+        .collect();
+    assert_eq!(unread.len(), 1, "{missing}");
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }

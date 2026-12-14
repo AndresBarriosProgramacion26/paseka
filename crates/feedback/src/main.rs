@@ -18,7 +18,7 @@ use paseka_feedback::batch::{self, Answer};
 use paseka_feedback::config::{Settings, bare_emoji};
 use paseka_feedback::spool::{self, Mark};
 use paseka_feedback::store::Store;
-use paseka_feedback::{collect, insights, report, text, time, unit, upload};
+use paseka_feedback::{collect, insights, report, text, time, upload};
 use rusqlite::params;
 
 const HELP: &str = "\
@@ -199,35 +199,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
         }
         "digest" if rest.is_empty() => {
             let mut store = Store::open(&settings.dir)?;
-            if settings.share == paseka_feedback::config::Share::Off {
-                collect::collect(&mut store, settings, now)?;
-                return Ok(Some(
-                    "feedback.share is off: nothing is offered\n".to_owned(),
-                ));
-            }
-            let mut parts = Vec::new();
-            if let Some(b) = batch::digest(&mut store, settings, now)? {
-                parts.push(text::summary(
-                    &b.batch,
-                    &b.sha256,
-                    settings.language,
-                    settings.intake_host(),
-                ));
-            }
-            for (doc, r) in unit::offer(&mut store, settings, paseka_contracts::BUILD_VERSION, now)?
-            {
-                parts.push(report::render(
-                    &r,
-                    &doc.sha256,
-                    settings.language,
-                    settings.intake_host(),
-                ));
-            }
-            if parts.is_empty() {
-                "nothing new to offer\n".to_owned()
-            } else {
-                parts.join("\n")
-            }
+            text::digest(&mut store, settings, paseka_contracts::BUILD_VERSION, now)?
         }
         "preview" => {
             let json = switch(&mut rest, "--json");
@@ -296,10 +268,14 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 now,
             )?;
             let mut text = format!("{}\n", path.display());
-            if doc.kind == "report" && settings.gives_issue_link() {
+            let link = if doc.kind == "report" && settings.gives_issue_link() {
+                report::issue_url(&doc.bytes)?
+            } else {
+                None
+            };
+            if let Some(url) = link {
                 text.push_str(&format!(
-                    "open this link to file the PUBLIC issue, then attach the file above:\n{}\n",
-                    report::issue_url(&doc.bytes)?
+                    "open this link to file the PUBLIC issue, then attach the file above:\n{url}\n"
                 ));
             } else {
                 text.push_str("forward this file to the developers\n");
@@ -318,11 +294,11 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             let mut out = String::new();
             for u in &done {
                 out.push_str(&text::delivered(&u.id, settings.language));
-                if u.doc.kind == "report" && settings.issue_link {
-                    out.push_str(&text::issue_link(
-                        &report::issue_url(&u.doc.bytes)?,
-                        settings.language,
-                    ));
+                if u.doc.kind == "report"
+                    && settings.issue_link
+                    && let Some(url) = report::issue_url(&u.doc.bytes)?
+                {
+                    out.push_str(&text::issue_link(&url, settings.language));
                 }
             }
             if let Some(e) = failed {

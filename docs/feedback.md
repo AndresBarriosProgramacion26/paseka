@@ -29,7 +29,10 @@ When a paseka service fails, `/feedback` also offers an anonymous report of it: 
 version, the service, how it ended and an error class, with a short signature of the three.
 Nothing of the service's journal, your host name or your data is in it. Each failure is offered
 once per paseka version; one you declined, let expire or sent comes back only after an update.
-It is sent and declined like any other document, by its hash.
+It is sent and declined like any other document, by its hash, and goes only to the developers'
+intake: with `feedback.endpoint = "off"` or `feedback.issue_link = true` no such report is made,
+and none ever becomes a GitHub issue. If the server's event store cannot be read, `/feedback`
+says so in one line and still shows the summary.
 
 Approved documents go over one HTTPS POST to the project's intake (`feedback.endpoint`), readable
 only by the developers, never to a public GitHub issue. If the intake is off or unreachable, the

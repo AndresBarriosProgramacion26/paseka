@@ -34,8 +34,24 @@ struct Failure {
     journal: String,
 }
 
+/// The failure a `unit_failed` packet names; none for another kind or a payload that does not
+/// parse into the strings `unit`, `result` and `journal`.
+fn failure_of(packet: &Value) -> Option<Failure> {
+    if packet["kind"].as_str() != Some(c1::Kind::UnitFailed.as_str()) {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(packet["payload"].as_str()?).ok()?;
+    let field = |key: &str| payload[key].as_str().map(str::to_owned);
+    Some(Failure {
+        unit: field("unit")?,
+        result: field("result")?,
+        journal: field("journal")?,
+    })
+}
+
 /// The `unit_failed` events of the inbox database `db` stored after row `after` and not before
-/// Unix time `since_s`, each with its row, oldest first, and the last row read.
+/// Unix time `since_s`, each with its row, oldest first, and the last row read. A row that does
+/// not parse is passed over, so it never blocks the rows after it.
 fn read(db: &Path, after: i64, since_s: f64) -> Result<(Vec<(i64, Failure)>, i64), String> {
     let failed = |e: rusqlite::Error| format!("{}: {e}", db.display());
     let conn = Connection::open_with_flags(
@@ -45,52 +61,35 @@ fn read(db: &Path, after: i64, since_s: f64) -> Result<(Vec<(i64, Failure)>, i64
     .map_err(failed)?;
     conn.busy_timeout(BUSY).map_err(failed)?;
     let mut stmt = conn
-        .prepare("SELECT rowid, id, packet, created FROM events WHERE rowid > ?1 ORDER BY rowid")
+        .prepare("SELECT rowid, packet, created FROM events WHERE rowid > ?1 ORDER BY rowid")
         .map_err(failed)?;
     let mut rows = stmt.query([after]).map_err(failed)?;
     let mut out = Vec::new();
     let mut last = after;
     while let Some(row) = rows.next().map_err(failed)? {
         last = row.get(0).map_err(failed)?;
-        let id: String = row.get(1).map_err(failed)?;
-        let bad = |what: &str| format!("{}: event {id}: {what}", db.display());
-        let packet: Value = row
-            .get_ref(2)
+        let created: f64 = row.get(2).map_err(failed)?;
+        let packet: Option<Value> = row
+            .get_ref(1)
             .map_err(failed)?
             .as_bytes()
             .ok()
-            .and_then(|b| serde_json::from_slice(b).ok())
-            .ok_or_else(|| bad("its packet is not JSON"))?;
-        let created: f64 = row.get(3).map_err(failed)?;
-        if packet["kind"].as_str() != Some(c1::Kind::UnitFailed.as_str()) || created < since_s {
-            continue;
+            .and_then(|b| serde_json::from_slice(b).ok());
+        if let Some(failure) = packet
+            .filter(|_| created >= since_s)
+            .and_then(|p| failure_of(&p))
+        {
+            out.push((last, failure));
         }
-        let payload: Value = packet["payload"]
-            .as_str()
-            .and_then(|p| serde_json::from_str(p).ok())
-            .ok_or_else(|| bad("its payload is not a JSON text"))?;
-        let field = |key: &str| {
-            payload[key]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| bad(&format!("its payload has no string {key}")))
-        };
-        out.push((
-            last,
-            Failure {
-                unit: field("unit")?,
-                result: field("result")?,
-                journal: field("journal")?,
-            },
-        ));
     }
     Ok((out, last))
 }
 
 /// Offers the reports of the unit failures the inbox took since the last run, of the last
 /// [`EXPIRE_MS`] only and at most [`OFFERS_PER_RUN`]: one per error signature and build `paseka`
-/// never offered before, each stored as a pending report. With `feedback.share = off` or no
-/// `inbox.root` it reads nothing.
+/// never offered before, each stored as a pending report. It reads nothing unless
+/// `feedback.share = ask`, `inbox.root` is set and the report could only leave to
+/// `feedback.endpoint`: the endpoint on and `feedback.issue_link` off.
 pub fn offer(
     store: &mut Store,
     settings: &Settings,
@@ -100,7 +99,7 @@ pub fn offer(
     let Some(root) = settings
         .inbox
         .as_deref()
-        .filter(|_| settings.share == Share::Ask)
+        .filter(|_| settings.share == Share::Ask && !settings.gives_issue_link())
     else {
         return Ok(Vec::new());
     };

@@ -27,8 +27,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   names of paseka's own list, `mcp` or `other`; route aliases `main`, `compact`, `small` or
   `custom`; no text, id, path, URL or exact time.
 - A unit failure's report holds only the unit, result and error class `outward.rs` maps and
-  their signature; nothing of the event's journal or host. With `feedback.share = off` the inbox
-  is not opened.
+  their signature; nothing of the event's journal or host. The inbox is opened only with
+  `feedback.share = ask`, the endpoint on and `feedback.issue_link` off; `report::issue_url` gives
+  a unit report no link.
 - Words reach a report only through `guard.rs`, and the owner's picked messages only through the
   report file, never through the issue link.
 - `mark` writes one spool file and opens no database; every other writer holds `feedback.lock`.
