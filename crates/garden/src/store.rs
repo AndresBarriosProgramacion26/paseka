@@ -578,6 +578,31 @@ fn view(viewer: &Viewer, slot: u8) -> View<'_> {
     }
 }
 
+/// The query of [`Store::vectors_where`] with `?1` = `valid_at`, `?2` = `known_at`, `?3` =
+/// `include_private`, `?4` = the model, `?5` = the entity and the view's `facts` predicate at
+/// `?6`. Over one entity it starts from that entity's facts (index `facts_entity`) and joins their
+/// vectors: the form `?5 IS NULL OR f.entity = ?5` leaves SQLite no index but the model's, so each
+/// call read every vector of the model, and a hint over the thousands of entities that share a
+/// name held the store's write lock for most of a minute.
+fn vectors_sql(one_entity: bool, facts: &str) -> String {
+    let (from, entity) = if one_entity {
+        (
+            "facts f CROSS JOIN fact_vectors v ON v.fact = f.seq",
+            "f.entity = ?5",
+        )
+    } else {
+        (
+            "fact_vectors v JOIN facts f ON f.seq = v.fact",
+            "?5 IS NULL",
+        )
+    };
+    format!(
+        "SELECT f.id, v.v FROM {from}
+         WHERE v.model = ?4 AND {HOLDS} AND {VISIBLE} AND {entity} AND {facts}
+         ORDER BY f.seq"
+    )
+}
+
 /// Which rows a candidate query reads.
 enum Over<'a> {
     /// The facts `viewer` sees, private ones only with `private`, and for the owner the records.
@@ -2940,13 +2965,7 @@ impl Store {
         over: &Over<'_>,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
         let (include_private, entity, view) = over.split(6);
-        let sql = format!(
-            "SELECT f.id, v.v FROM fact_vectors v JOIN facts f ON f.seq = v.fact
-             WHERE v.model = ?4 AND {HOLDS} AND {VISIBLE} AND (?5 IS NULL OR f.entity = ?5)
-               AND {facts}
-             ORDER BY f.seq",
-            facts = view.facts,
-        );
+        let sql = vectors_sql(entity.is_some(), &view.facts);
         let mut st = self.conn.prepare(&sql)?;
         let rows = st.query_map(
             params![
@@ -4920,6 +4939,32 @@ fn decode_attrs(s: &str) -> Option<Attrs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan(store: &Store, sql: &str, entity: Option<&str>) -> Vec<String> {
+        store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params![0, 0, true, "m", entity, None::<&str>], |r| {
+                r.get::<_, String>(3)
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn vectors_of_one_entity_reads_by_the_entity_index() {
+        let store = Store::open_in_memory().unwrap();
+        let owner = view(&Viewer::Owner, 6);
+        let one = plan(&store, &vectors_sql(true, &owner.facts), Some("e"));
+        assert!(
+            one.iter().any(|d| d.contains("facts_entity")),
+            "a scan of every vector of the model: {one:?}"
+        );
+        let all = plan(&store, &vectors_sql(false, &owner.facts), None);
+        assert!(!all.iter().any(|d| d.contains("facts_entity")), "{all:?}");
+    }
 
     #[test]
     fn match_expression_quotes_prefix_terms_per_column() {
