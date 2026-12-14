@@ -395,6 +395,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::DigestRequest>("c7/valid/DigestRequest.empty.json");
     roundtrip::<c::DigestResponse>("c7/valid/DigestResponse.ambiguous_entity.json");
     roundtrip::<c::DigestResponse>("c7/valid/DigestResponse.one.json");
+    roundtrip::<c::Error>("c7/valid/Error.busy.json");
     roundtrip::<c::Error>("c7/valid/Error.not_found.json");
     roundtrip::<c::Error>("c7/valid/Error.store_failed.json");
     roundtrip::<c::Error>("c7/valid/Error.unknown_seed.json");
