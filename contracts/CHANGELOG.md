@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.22.0
+- `ProposeRequest.valid_from`, `valid_to` and `observed_at` and `Fact.valid_from` and `valid_to`
+  lose `minimum: 0` (breaking, ADR-0046 section 2, ADR-0078 section 3): a date before 1970, such
+  as a relative's birth date or the dated section of an old log, is a negative Unix time from the
+  night's extraction through `propose` and back out of every read that returns a `Fact`. The
+  garden stores these times as signed seconds; a reader that formats one handles a negative time.
+  Fixtures `ProposeRequest.before_epoch` and `SearchResponse.before_epoch`.
+
 ## C1 1.12.0
 - `Kind` gains `unit_failed` (additive, ADR-0097 section 6): a paseka service failed. The core's
   `paseka-inbox unit-failed NAME.service` publishes it from the unit's failure hook, signed with
