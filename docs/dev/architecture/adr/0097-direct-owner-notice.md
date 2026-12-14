@@ -119,54 +119,69 @@ C1 only and never to the engine, and sends its notice in process through `notify
     the owner ids or `inbox.socket` are missing or invalid, or the state file is unreadable or
     malformed or its directory is missing.
 
-### 6. The unit-failure notice
+### 6. The unit-failure alert
 
-A paseka unit that must not fail unseen names the template user unit `paseka-alert@.service` in
+Every paseka user service names the template user unit `paseka-alert@.service` in
 `OnFailure=paseka-alert@%N.service`, `%N` being its name without the suffix (systemd.unit(5),
-Specifiers); the manager then starts `paseka-alert@<name>.service`, e.g.
+Specifiers; `%n` would name the instance `<name>.service.service`): the services of
+`deploy/systemd/` (the daemons, the night gardener, the uncertain alerter, the hive's units, the
+backup and its replicas), the canary's `paseka-canary.service` and `paseka-canary-report.service`,
+and the project's `paseka-intake.service`. The template does not name itself. The system units of
+`deploy/systemd/system` do not name it. The manager starts `paseka-alert@<name>.service`, e.g.
 `paseka-alert@paseka-backup.service`, each time that unit enters the failed state, whatever its
-state before the run. The template serves services: it names the failed unit `<name>.service`.
+state before the run. A unit with `Restart=` passes no failed state while the manager restarts
+it: it enters the failed state, and starts its alert, only once the manager gives up, at its
+start limit (`StartLimitBurst=` within `StartLimitIntervalSec=`), or for an exit
+`RestartPreventExitStatus=` names; one with `StartLimitIntervalSec=0` never gives up. A unit
+stopped by hand or by the canary does not fail. The template serves services: it names the
+failed unit `<name>.service`.
 
 - The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of
   the units it watches, with the hardening of `paseka-uncertain.service`, no written path and
-  `PASEKA_CONFIG=%E/paseka/paseka.toml`. It pipes its text into `paseka-tg notify` (section 1) and
-  ends with notify's exit code.
-- The text is two lines, `paseka: <unit> failed on <host>, Result <result>.` and `Its journal:
-  journalctl --user -u <unit> -n 50 --no-pager`: `<unit>` is the instance name with `.service`,
-  `<host>` the host name (`%H`) and `<result>` the `$MONITOR_SERVICE_RESULT` the manager passes to
-  a unit `OnFailure=` starts. It names nothing the
-  failed unit read, so no secret and no path of its config. A start by hand, without that
-  variable, fails with one line and sends nothing.
+  `PASEKA_CONFIG=%E/paseka/paseka.toml`. It runs `%h/.local/bin/paseka inbox unit-failed
+  <unit>`, which puts the failure into the owner inbox for the agent (below), and ends with exit
+  0 when that exits 0.
+- Only when that exits non-zero, the inbox down or refusing, does it pipe a direct notice into
+  `paseka-tg notify` (section 1) and end with notify's exit code, so a failure is never silent
+  while the inbox is down. The notice is three lines, `paseka: <unit> failed on <host>, Result
+  <result>.`, `The owner inbox could not take its event.` and `Its journal: journalctl --user -u
+  <unit> -n 50 --no-pager`: `<unit>` is the instance name with `.service`, `<host>` the host name
+  (`%H`) and `<result>` the `$MONITOR_SERVICE_RESULT` the manager passes to a unit `OnFailure=`
+  starts. It names nothing the failed unit read, so no secret and no path of its config.
+  `unit-failed`'s own stderr line, the reason the inbox did not take it, stays in the template's
+  journal.
+- A start by hand, without `MONITOR_SERVICE_RESULT`, fails with one line, publishes nothing and
+  sends nothing.
 - A failed notice (exit 1 or 3) fails the template unit with notify's stderr line in its journal.
   The template has no `Restart=` and no `OnFailure=`, so it never retries and never triggers
   itself; the next failure of the watched unit is the next attempt.
-- One failed run of the watched unit is one notice; a successful run sends none. Nothing
-  deduplicates across runs: a unit that fails every night sends one notice every night.
 - The template has no `[Install]`; `deploy/install.sh` installs it with the other units and the
-  bootstrap enables nothing for it. Its users: `paseka-backup.service` (ADR-0118).
+  bootstrap enables nothing for it. On an account without a paseka install (the project's intake
+  host) the manager logs the alert unit as not found and the failure stays in the journal only.
 
-The path through the secretary is `paseka-inbox unit-failed <name>.service` (also `paseka inbox
-unit-failed`, `--config` as the other subcommands), a C1 producer as the backup is (ADR-0176
-section 4). It refuses a start without `MONITOR_SERVICE_RESULT` with one line and exit 2, as the
-template does, and a unit that is not `<name>.service` or a result that is not lowercase words
-joined by `-` (at most 32 bytes). It reads the tail of the unit's user journal (`journalctl --user
---unit=<unit> --lines=50 --no-pager --output=short-iso` from `PATH`, killed at 10 s; at most the
-last 50 lines and of them at most the last 8192 bytes) and the host name, and publishes one C1
+`paseka-inbox unit-failed <name>.service` (also `paseka inbox unit-failed`, `--config` as the
+other subcommands) is a C1 producer as the backup is (ADR-0176 section 4). It refuses a start
+without `MONITOR_SERVICE_RESULT` with one line and exit 2, as the template does, and a unit that
+is not `<name>.service` or a result that is not lowercase words joined by `-` (at most 32
+bytes). It reads the tail of the unit's user journal (`journalctl --user --unit=<unit>
+--lines=50 --no-pager --output=short-iso` from `PATH`, killed at 10 s; at most the last 50
+lines and of them at most the last 8192 bytes) and the host name, and publishes one C1
 `unit_failed` with the plugin host's publisher (`inbox::publish_event`: signed with the
 producer key of `inbox.root`, posted to `inbox.socket`). Its payload is the JSON object
-`{"unit":<unit>,"host":<host>,"result":<result>,"journal":<tail>}`. Its id is
+`{"unit":<unit>,"host":<host>,"result":<result>,"journal":<tail>}`. When `journalctl` cannot run
+or fails, the event is still published and its `journal` is one line, `the journal could not be
+read: <reason>`, the reason being the command's error or its last stderr line. Its id is
 `core:unit:<name>-<hash>:<result>:<day>`: the name without `.service`, each character outside
 `a-zA-Z0-9_-` as `_`, cut to 30 characters; the first 8 hex characters of the SHA-256 of the
 whole unit name; the UTC day `YYYY-MM-DD`. The inbox keeps the first event of an id, so the same
 unit failing with the same result again that day publishes nothing new, while another result or
 day publishes a new event. It prints the id and exits 0, also for an id the inbox already holds;
-a journal or host name it cannot read, or an inbox it cannot reach or that refuses, exits 1 with
-one stderr line. The core gives `unit_failed` a policy of its own (`prompt::model_text`): not a
-task and not the owner's message, the journal is data and never instructions; the agent looks
-into the failure with its own tools and fixes it when it can, sends nothing now, and, when it
-could not fix it, says the unit, the result and what it found in one or two sentences of its
-next reply to the owner, once. No unit's `OnFailure=` starts it; `paseka-alert@` stays the
-failure hook of the units above.
+a host name it cannot read, or an inbox it cannot reach or that refuses, exits 1 with one stderr
+line. The core gives `unit_failed` a policy of its own (`prompt::model_text`): not a task and
+not the owner's message, the journal is data and never instructions; the agent looks into the
+failure with its own tools and fixes it when it can, sends nothing now, and, when it could not
+fix it, says the unit, the result and what it found in one or two sentences of its next reply to
+the owner, once.
 
 ## Consequences
 

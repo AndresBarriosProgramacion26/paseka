@@ -1,6 +1,6 @@
 //! `paseka-inbox unit-failed` and `paseka inbox unit-failed` through the built binaries against an
-//! owner inbox served in-process, with a fake `journalctl` on `PATH` printing a synthetic journal;
-//! the event id and the journal tail through the library.
+//! owner inbox served in-process, with a fake `journalctl` on `PATH` that prints a synthetic
+//! journal or fails, or none; the event id and the journal tail through the library.
 
 mod common;
 
@@ -23,16 +23,29 @@ const UNIT: &str = "paseka-example.service";
 /// 2026-01-01T00:00:00Z.
 const NEW_YEAR: i64 = 1_767_225_600;
 
+/// What the fake `journalctl` does.
+#[derive(Clone, Copy)]
+enum Journal<'a> {
+    /// Prints this journal and exits 0.
+    Prints(&'a str),
+    /// Prints this line to stderr and exits 1.
+    Fails(&'a str),
+    /// Is absent, and `PATH` holds only its directory.
+    Missing,
+}
+
 /// An owner inbox, the config naming it and a fake `journalctl` in one scratch directory.
 struct Stand {
     scratch: Scratch,
     root: PathBuf,
+    /// The caller's `PATH` follows the fake's directory.
+    system_path: bool,
 }
 
 impl Stand {
     /// The inbox served when `served`, else down; the fake `journalctl` writes its arguments to
-    /// `args`, one per line, and prints `journal`.
-    fn new(journal: &str, served: bool) -> Self {
+    /// `args`, one per line, and acts as `journal` says.
+    fn new(journal: Journal<'_>, served: bool) -> Self {
         let scratch = Scratch::new();
         let (root, socket) = if served {
             serve_inbox(&scratch.0)
@@ -42,28 +55,44 @@ impl Stand {
         let bin = scratch.0.join("bin");
         fs::create_dir(&bin).expect("bin");
         let journal_file = scratch.0.join("journal.txt");
-        fs::write(&journal_file, journal).expect("journal");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat '{}'\n",
-            scratch.0.join("args").display(),
-            journal_file.display()
-        );
-        write_script(&bin.join("journalctl"), &script);
+        let args = scratch.0.join("args").display().to_string();
+        let script = match journal {
+            Journal::Prints(text) => {
+                fs::write(&journal_file, text).expect("journal");
+                Some(format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\ncat '{}'\n",
+                    journal_file.display()
+                ))
+            }
+            Journal::Fails(line) => Some(format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{args}'\necho '{line}' >&2\nexit 1\n"
+            )),
+            Journal::Missing => None,
+        };
+        if let Some(script) = script {
+            write_script(&bin.join("journalctl"), &script);
+        }
         let config = format!(
             "[inbox]\nroot = \"{}\"\nsocket = \"{}\"\n",
             root.display(),
             socket.display()
         );
         fs::write(scratch.0.join("paseka.toml"), config).expect("config");
-        Self { scratch, root }
+        Self {
+            scratch,
+            root,
+            system_path: !matches!(journal, Journal::Missing),
+        }
     }
 
     /// `exe <prefix> unit-failed <unit> --config <config>` with the fake first on `PATH` and
     /// `MONITOR_SERVICE_RESULT` set to `result` when given, else unset.
     fn run(&self, exe: &str, prefix: &[&str], unit: &str, result: Option<&str>) -> Output {
-        let path = std::env::var_os("PATH").unwrap_or_default();
         let mut paths = vec![self.scratch.0.join("bin")];
-        paths.extend(std::env::split_paths(&path));
+        if self.system_path {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            paths.extend(std::env::split_paths(&path));
+        }
         let mut command = Command::new(exe);
         command
             .args(prefix)
@@ -138,7 +167,7 @@ fn payload_of(packet: &Value) -> Value {
 #[test]
 fn a_failed_unit_is_stored_once_per_result_with_its_journal_tail_and_its_policy() {
     let journal = numbered(60, "example paseka-example[42]: line");
-    let stand = Stand::new(&journal, true);
+    let stand = Stand::new(Journal::Prints(&journal), true);
 
     let id = published(&stand.run(INBOX, &[], UNIT, Some("exit-code")));
     let (packet, count) = inbox_event(&stand.root, &id);
@@ -201,7 +230,7 @@ fn a_failed_unit_is_stored_once_per_result_with_its_journal_tail_and_its_policy(
 
 #[test]
 fn a_start_without_the_managers_result_or_with_a_bad_unit_is_refused_before_the_journal() {
-    let stand = Stand::new("synthetic line\n", true);
+    let stand = Stand::new(Journal::Prints("synthetic line\n"), true);
     let cases = [
         (UNIT, None, "MONITOR_SERVICE_RESULT is not set"),
         (
@@ -226,8 +255,32 @@ fn a_start_without_the_managers_result_or_with_a_bad_unit_is_refused_before_the_
 }
 
 #[test]
+fn a_journal_that_cannot_be_read_still_publishes_the_event_with_one_line_saying_why() {
+    let cases = [
+        (
+            Journal::Fails("synthetic: no journal files"),
+            "the journal could not be read: synthetic: no journal files",
+        ),
+        (
+            Journal::Missing,
+            "the journal could not be read: journalctl: No such file or directory",
+        ),
+    ];
+    for (journal, want) in cases {
+        let stand = Stand::new(journal, true);
+        let id = published(&stand.run(INBOX, &[], UNIT, Some("exit-code")));
+        let (packet, count) = inbox_event(&stand.root, &id);
+        assert_eq!(count, 1);
+        let payload = payload_of(&packet.expect("stored packet"));
+        assert_eq!(payload["unit"], UNIT);
+        assert_eq!(payload["result"], "exit-code");
+        assert_eq!(payload["journal"], want);
+    }
+}
+
+#[test]
 fn an_inbox_that_cannot_be_reached_fails_the_run_with_one_line() {
-    let stand = Stand::new("synthetic line\n", false);
+    let stand = Stand::new(Journal::Prints("synthetic line\n"), false);
     let stderr = refusal(&stand.run(INBOX, &[], UNIT, Some("exit-code")), 1);
     assert!(
         stderr.starts_with("paseka-inbox: unit-failed: paseka-example.service: "),
