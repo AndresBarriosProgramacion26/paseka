@@ -76,7 +76,9 @@ bare `propose`.
      is written until `resolve`, unless the candidate would be refused for any of them.
    - placement: the candidate holds over [`valid_from`, `valid_to`); without `valid_from` it
      starts at its `observed_at`, else the record's write time, or where the equal statement it
-     repeats starts. An open-ended version of an
+     repeats starts. `valid_from`, `valid_to` and `observed_at` of `ProposeRequest` and `Fact`
+     are Unix seconds with no lower bound (C7 0.22.0): a date before 1970, such as a birth date,
+     is a negative time, stored as signed seconds and returned with the same day. An open-ended version of an
      `attribute` that starts before a later version of it ends where that one begins, so old
      material fills in history and does not replace the present (the store clips the same
      way).

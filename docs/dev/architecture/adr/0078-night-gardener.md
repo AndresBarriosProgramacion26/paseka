@@ -121,20 +121,23 @@ One C4G `turn` per batch, session or part on `night.route` (default `small`, the
 example config), with `night.max_tokens` output tokens (default 8,192), no tools, no cache mode,
 within `night.timeout` seconds (default 600). The system prompt fixes a strict JSON answer: an
 object with exactly the keys of its stage, candidates with exactly `entity`, `kind`, `fact`,
-`about` and the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`), `ttl_kind`,
-`confidence` and, in stage c, `message`. A code fence around the object is accepted. The answer
-is malformed when it is no JSON object, has another top-level key, lacks its summary, gives
-`records` or `candidates` that is not a list, names a record ref that is missing, unknown or
-repeated, or stops at `max_tokens`. A candidate that breaks its own schema (another key, a wrong
-type, a missing required key, an unknown kind or `about`, a date that is not `YYYY-MM-DD`, a
-confidence outside 0 to 1, a message number not in the request) is dropped alone and the rest of
-the answer is kept; its batch's or session's report line lists each drop under `dropped` with its
-reason, key and value (a number or a short word, never the fact's text), and the `total` line
-counts them in `dropped`. An unknown `ttl_kind` is read as absent. A malformed answer is asked
-once more with the same system prompt and the prompt extended by one line that names the parse
-error and asks for an answer in the schema; a second malformed answer leaves the batch or session
-as it is: its records stay unprocessed, its session stays unsent, and the run goes on with the
-next. No record is marked done without an outcome.
+`about` and the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`, a date before
+1970 proposed as a negative Unix time, C7 0.22.0), `ttl_kind`, `confidence` and, in stage c,
+`message`. A code fence around the object is accepted. The answer is malformed when it is no JSON
+object, has another top-level key, lacks its summary, gives `records` or `candidates` that is not a
+list, names a record ref that is missing, unknown or repeated, or stops at `max_tokens`. A
+candidate that breaks its own schema (another key, a wrong type, a missing required key, an unknown
+kind or `about`, a confidence outside 0 to 1, a message number not in the request) is dropped alone
+and the rest of the answer is kept; its batch's or session's report line lists each drop under
+`dropped` with its reason, key and value (a number or a short word, never the fact's text), and the
+`total` line counts them in `dropped`. An unknown `ttl_kind` is read as absent, and so is a
+`valid_from` or `valid_to` text that is no full date: a day without its year (`05-14`, `May 14`) or
+any other text. The prompts ask to leave such a day out of the dates and keep it in the fact as
+written, so a yearly date (a birthday, an anniversary) is a fact without a start, never a dropped
+candidate. A malformed answer is asked once more with the same system prompt and the prompt
+extended by one line that names the parse error and asks for an answer in the schema; a second
+malformed answer leaves the batch or session as it is: its records stay unprocessed, its session
+stays unsent, and the run goes on with the next. No record is marked done without an outcome.
 
 `about` says whom or what the fact is about: `owner`, the owner themself; `person`, someone in
 the owner's life named by the entity; `world`, a place, item, event or other thing of the owner's

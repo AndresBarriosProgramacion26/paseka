@@ -1589,8 +1589,7 @@ impl Night<'_> {
                 extract::parse_history(text, count)
             })?;
         let span = part.span();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let time = |at: f64| zone::rfc3339(at.max(0.0) as u64);
+        let time = zone::rfc3339_f64;
         let mut line = json!({
             "type": "session",
             "source": source,
