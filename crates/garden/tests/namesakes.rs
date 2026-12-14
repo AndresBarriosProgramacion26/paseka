@@ -156,13 +156,13 @@ fn apply_merges_the_one_fact_namesakes_into_the_owner_and_one_merge_undoes() {
         .into_iter()
         .map(|r: MergeRecord| (r.id, r.from, r.into, r.origin))
         .collect();
-    let row = |id: i64, from: &str| (id, EntityId(from.into()), owner.clone(), origin.clone());
+    let merged = |id: i64, from: &str| (id, EntityId(from.into()), owner.clone(), origin.clone());
     assert_eq!(
         journal,
         [
-            row(3, "ada-x"),
-            row(2, "ada-example-3"),
-            row(1, "ada-example-2")
+            merged(3, "ada-x"),
+            merged(2, "ada-example-3"),
+            merged(1, "ada-example-2")
         ]
     );
     assert_eq!(s.current_count(&owner).unwrap(), 4);
@@ -176,11 +176,11 @@ fn apply_merges_the_one_fact_namesakes_into_the_owner_and_one_merge_undoes() {
         assert!(live.contains(&EntityId(kept.into())), "{kept}");
     }
 
-    let now = SystemTime::now()
+    let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    merge::undo(&mut s, 1, i64::try_from(now).unwrap() + 1).unwrap();
+    merge::undo(&mut s, 1, i64::try_from(since_epoch).unwrap() + 1).unwrap();
     let back = EntityId("ada-example-2".into());
     assert_eq!(s.survivor(&back).unwrap().unwrap().id, back);
     assert_eq!(s.current_count(&back).unwrap(), 1);
