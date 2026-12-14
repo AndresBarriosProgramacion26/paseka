@@ -1886,8 +1886,9 @@ fn the_night_s_facts_about_the_owner_create_no_entity_but_the_owner_with_or_with
         .unwrap()
         .unwrap();
     assert_eq!(owner.kind, EntityKind::Person);
-    assert!(
-        import_owner_night(&mut bare, &owner_night(N + 1, N), IMPORTED + 10).is_empty(),
+    assert_eq!(
+        import_owner_night(&mut bare, &owner_night(N + 1, N), IMPORTED + 10),
+        Vec::<String>::new(),
         "a later night creates none"
     );
 }

@@ -119,7 +119,7 @@ fn a_dry_run_lists_the_namesakes_with_their_facts_and_changes_nothing() {
     );
     let s = Store::open(&path).unwrap();
     assert_eq!(census(&s), before);
-    assert!(s.merges(None, 10).unwrap().is_empty());
+    assert_eq!(s.merges(None, 10).unwrap(), Vec::<MergeRecord>::new());
 }
 
 #[test]
