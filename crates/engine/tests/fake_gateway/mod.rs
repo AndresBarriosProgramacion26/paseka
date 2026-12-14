@@ -29,8 +29,9 @@ use serde_json::{Value, json};
 /// Bounds every read and write of the fake, so a broken test fails instead of hanging.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Bounds the waits for the client, so a broken test fails instead of hanging.
-const HANG: Duration = Duration::from_secs(60);
+/// The liveness ceiling of every wait of a test on the engine or the fake: each wait ends on an
+/// event, and one past this bound fails the test by the name of what it waited for.
+pub(crate) const LIVENESS: Duration = Duration::from_secs(60);
 
 /// How often a held cancel request looks whether its client closed it.
 const CLOSE_POLL: Duration = Duration::from_millis(10);
@@ -178,13 +179,13 @@ impl FakeGateway {
     }
 
     /// How long the first held cancel request stayed open before its client closed it, waiting
-    /// at most [`HANG`] for that.
+    /// at most [`LIVENESS`] for that.
     pub(crate) fn wait_cancel_hold(&self) -> Option<Duration> {
         let holds = self.shared.cancel_holds.lock().expect("cancel holds");
         let (holds, _) = self
             .shared
             .cancel_closed
-            .wait_timeout_while(holds, HANG, |holds| holds.is_empty())
+            .wait_timeout_while(holds, LIVENESS, |holds| holds.is_empty())
             .expect("cancel holds");
         holds.first().copied()
     }
@@ -223,14 +224,14 @@ impl FakeGateway {
     }
 
     /// Blocks until a [`Answer::Hang`] or waiting [`Answer::Held`] turn whose `request_id`
-    /// starts with `prefix` is open, at most [`HANG`]; whether one is.
+    /// starts with `prefix` is open, at most [`LIVENESS`]; whether one is.
     pub(crate) fn wait_hanging(&self, prefix: &str) -> bool {
         let open = |ids: &HashSet<String>| ids.iter().any(|id| id.starts_with(prefix));
         let hanging = self.shared.hanging.lock().expect("hanging");
         let (hanging, _) = self
             .shared
             .hung
-            .wait_timeout_while(hanging, HANG, |ids| !open(ids))
+            .wait_timeout_while(hanging, LIVENESS, |ids| !open(ids))
             .expect("hanging");
         open(&hanging)
     }

@@ -24,8 +24,9 @@ use c6_wire::{
     until_ended,
 };
 use fake_gateway::{
-    Answer, FakeGateway, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event, gateway_error,
-    pid_file, route, routes, stop, text, text_step, thinking, tool_step, turns, untagged, usage,
+    Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event,
+    gateway_error, pid_file, route, routes, stop, text, text_step, thinking, tool_step, turns,
+    untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
@@ -135,9 +136,7 @@ fn waiting(mut stream: &UnixStream) {
         matches!(&read, Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)),
         "{read:?}"
     );
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+    stream.set_read_timeout(Some(LIVENESS)).unwrap();
 }
 
 fn now() -> f64 {
@@ -2792,6 +2791,98 @@ fn a_detached_turn_carries_its_card_and_ends_in_its_record_with_nothing_more_on_
     let (ending, _) = server.detached()[0].ending.clone().unwrap();
     assert_eq!(ending.answer.as_deref(), Some("There are 42."));
     assert_eq!(page(0).events.len(), 2);
+}
+
+/// Seats its turn on the journal at `path` only twice `after` into its run, past the detach time
+/// `after` its server counts from before the run, then waits for a release and answers.
+struct Late {
+    path: std::path::PathBuf,
+    after: Duration,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Runner for Late {
+    fn run(
+        &self,
+        input: &Input,
+        _: &Interrupt,
+        detach: &Detach,
+        _: &mut dyn FnMut(&str),
+    ) -> Ending {
+        let started = Instant::now();
+        let start = Writer::open(&self.path)
+            .unwrap()
+            .write(format_args!("start"), |journal| {
+                let session = journal.session(&input.request.session)?.id;
+                journal.next_turn(session)
+            })
+            .unwrap();
+        std::thread::sleep((self.after * 2).saturating_sub(started.elapsed()));
+        let _seated = detach.seat(
+            Home::new(start),
+            vec![text_message(Role::User, &input.request.prompt)],
+        );
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(LIVENESS)
+            .expect("the test releases the turn once it detached");
+        Ending {
+            outcome: TurnOutcome::Completed,
+            line: None,
+            answer: Some("There are 42.".to_owned()),
+            reactions: Vec::new(),
+            resets_at: None,
+            tools_ran: Some(false),
+        }
+    }
+
+    fn register_card(&self, _: &TurnCard) -> Result<String, String> {
+        Ok("card-10".to_owned())
+    }
+}
+
+#[test]
+fn a_turn_its_runner_seats_only_past_the_detach_time_detaches_once_seated() {
+    let dir = Scratch::new();
+    let (release, on_release) = mpsc::sync_channel(1);
+    let after = Duration::from_millis(100);
+    let runner = Arc::new(Late {
+        path: dir.path("journal.sqlite3"),
+        after,
+        release: Mutex::new(on_release),
+    });
+    let server = server_with(&dir, runner, own_uid(), READ_TIMEOUT).with_detach(Some(Detaching {
+        after,
+        hand_off: "It goes on.".to_owned(),
+    }));
+    let call = |method: &str, body: Value| {
+        let (raw, _) = serve_pair(&server, &request(method, body.to_string().as_bytes()));
+        parse(&raw).body
+    };
+    let answer: SubmitTurnResponse = serde_json::from_slice(&call(
+        "submit_turn",
+        json!({"session": "chat", "prompt": "Count the stars."}),
+    ))
+    .unwrap();
+    let id = answer.turn.unwrap();
+    let page = |after: u64| -> TurnEventsPage {
+        serde_json::from_slice(&call(
+            "turn_events",
+            json!({"session": "chat", "turn": id, "after": after}),
+        ))
+        .unwrap()
+    };
+
+    let detached = page(1);
+    release.send(()).unwrap();
+
+    assert_eq!(
+        events(&detached),
+        json!([{"seq": 2, "type": "detached", "text": "It goes on.", "card": "card-10"}])
+    );
+    let ended = page(2);
+    assert_eq!((ended.state, ended.events.len()), (TurnState::Ended, 0));
 }
 
 /// Seats its turn on the journal at `path` and withdraws the seat at once, as a runner whose
