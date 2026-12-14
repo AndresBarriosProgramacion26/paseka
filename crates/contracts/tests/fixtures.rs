@@ -445,6 +445,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.miss.json");
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.one.json");
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.unprocessed.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.before_epoch.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.full.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.no_entity.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.owner.json");
@@ -477,6 +478,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.basic.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.no_miss.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.view.json");
+    roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.before_epoch.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.judged_conflict.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.lexical_only.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.one.json");
