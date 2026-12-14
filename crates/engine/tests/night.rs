@@ -891,6 +891,78 @@ fn an_unknown_ttl_kind_is_proposed_without_a_ttl_kind() {
     assert_eq!(done[0].ttl_kind, None);
 }
 
+/// 1931-05-14 as Unix time.
+const BIRTH: f64 = -1_219_276_800.0;
+
+#[test]
+fn a_birth_date_before_the_epoch_and_a_yearless_anniversary_both_reach_the_garden() {
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(
+            2,
+            "s-1/m-1",
+            "user",
+            1_700_000_001.0,
+            "Grandma Ada was born on 14 May 1931; her wedding anniversary is on 2 June.",
+        ),
+    ];
+    let mut birth = ada("Ada Example was born on 14 May 1931.", Some(1));
+    birth["attribute"] = "birthday".into();
+    birth["valid_from"] = "1931-05-14".into();
+    let mut anniversary = ada("Ada Example's wedding anniversary is on 2 June.", Some(1));
+    anniversary["valid_from"] = "06-02".into();
+    let answer = json!({"summary": "The owner spoke of Ada's dates.",
+        "candidates": [birth, anniversary]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.dropped, 0);
+    let proposed: Vec<(String, Option<f64>)> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| (p.fact.clone(), p.valid_from))
+        .collect();
+    assert_eq!(
+        proposed,
+        [
+            (
+                "Ada Example was born on 14 May 1931.".to_owned(),
+                Some(BIRTH)
+            ),
+            (
+                "Ada Example's wedding anniversary is on 2 June.".to_owned(),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_record_of_a_section_before_the_epoch_starts_and_is_observed_on_that_day() {
+    let answer = json!({"records": [{"ref": "seed:1",
+        "candidates": [ada("Ada Example was born in Sample Town.", None)]}]})
+    .to_string();
+    let rig = Rig::new(vec![turn(&answer, 100, 10)], Vec::new());
+    seed(
+        &rig.state,
+        "Ada was born in Sample Town.",
+        "family/tree.md#1931-05-14 birth",
+    );
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let turn: Value = serde_json::from_slice(&rig.gateway.requests()[0].body).unwrap();
+    let prompt = turn["messages"][0]["content"][0]["text"].as_str().unwrap();
+    let line: Value = serde_json::from_str(prompt.lines().next().unwrap()).unwrap();
+    assert_eq!(line["section_date"], "1931-05-14");
+    let done = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    assert_eq!(done[0].valid_from, Some(BIRTH));
+    assert_eq!(done[0].observed_at, Some(BIRTH));
+}
+
 #[test]
 fn a_malformed_answer_is_asked_again_with_its_parse_error_in_the_prompt() {
     let answer = json!({"records": [{"ref": "seed:1",

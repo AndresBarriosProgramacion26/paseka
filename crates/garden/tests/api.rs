@@ -151,6 +151,36 @@ fn as_of_answers_what_the_garden_knew_then() {
 }
 
 #[test]
+fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_day() {
+    let birth: i64 = -1_219_276_800; // 1931-05-14
+    let mut g = garden(ApiConfig::default());
+    let req: c7::ProposeRequest =
+        serde_json::from_str(&fixture("valid", "ProposeRequest.before_epoch.json")).unwrap();
+    assert_eq!(req.valid_from, Some(birth as f64));
+    let r = decided(&mut g, &req, 100);
+    assert_eq!(r.status, c7::ProposalStatus::Accepted);
+    let found = g.garden_search(&search("born", None, false), 200).unwrap();
+    let f = &found.response.facts[0];
+    assert_eq!(f.fact_id, r.fact_id);
+    assert_eq!(f.valid_from, birth as f64);
+    let then = g
+        .garden_search(&search("born", Some(150.0), false), 200)
+        .unwrap();
+    assert_eq!(then.response.facts[0].valid_from, birth as f64);
+    let facts = g
+        .store()
+        .facts_of(&EntityId("ada-example".into()), 200, 200)
+        .unwrap();
+    assert_eq!(
+        facts
+            .iter()
+            .map(|f| (f.valid_from, f.provenance.observed_at))
+            .collect::<Vec<_>>(),
+        [(birth, birth)]
+    );
+}
+
+#[test]
 fn private_facts_need_the_private_flag() {
     let mut g = garden(ApiConfig::default());
     let req = c7::ProposeRequest {
