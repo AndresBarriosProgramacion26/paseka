@@ -5,6 +5,7 @@
 # results directories>.
 [Unit]
 Description=paseka hive tools for the engine (MCP on loopback)
+OnFailure=paseka-alert@%N.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -14,6 +15,7 @@ Type=exec
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 ExecStart=%h/.local/bin/paseka-hive-mcp serve
 Restart=on-failure
+RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s

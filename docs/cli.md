@@ -65,10 +65,12 @@ paseka inbox unit-failed NAME.service [--config PATH]
 ```
 
 A failed paseka service reports itself to the agent (ADR-0097 section 6). The service manager
-runs it from a unit's failure hook, which sets `MONITOR_SERVICE_RESULT`; a start without that
-variable is refused. It reads `inbox.root` and `inbox.socket` from `paseka.toml` (found as for
-`paseka status`), the last 50 lines of the unit's user journal (at most 8192 bytes of them) and
-the host name, and publishes one owner-inbox event `unit_failed` signed with the producer key.
+runs it through `paseka-alert@.service`, the failure hook of every paseka user service, which
+sets `MONITOR_SERVICE_RESULT`; a start without that variable is refused. It reads `inbox.root`
+and `inbox.socket` from `paseka.toml` (found as for `paseka status`), the last 50 lines of the
+unit's user journal (at most 8192 bytes of them) and the host name, and publishes one
+owner-inbox event `unit_failed` signed with the producer key. A journal that cannot be read does
+not stop it: the event's journal is then one line, `the journal could not be read: <reason>`.
 The agent looks into the failure and fixes it when it can; otherwise it mentions the unit, the
 result and what it found once in its next reply. The same unit failing with the same result on
 the same UTC day publishes no second event.
@@ -77,6 +79,6 @@ the same UTC day publishes no second event.
 core:unit:paseka-backup-0123abcd:exit-code:2026-01-01
 ```
 
-Exit 0 with the event id; 1 with one stderr line when the journal cannot be read or the inbox
+Exit 0 with the event id; 1 with one stderr line when the host name cannot be read or the inbox
 refused or could not be reached; 2 with one stderr line, nothing sent, without
 `MONITOR_SERVICE_RESULT`, for a unit that is not `NAME.service`, or an unusable config.

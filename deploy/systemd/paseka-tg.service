@@ -2,6 +2,7 @@
 # the engine. Writes only telegram.attachments_dir.
 [Unit]
 Description=paseka Telegram channel
+OnFailure=paseka-alert@%N.service
 Wants=paseka-engine.service
 After=paseka-engine.service
 StartLimitIntervalSec=0
@@ -15,6 +16,7 @@ Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 Environment=PASEKA_API_STATE=%S/paseka/api
 ExecStart=%h/.local/bin/paseka-tg
 Restart=on-failure
+RestartMode=direct
 RestartSec=5s
 RestartSteps=5
 RestartMaxDelaySec=60s

@@ -3,6 +3,7 @@
 # the directory of memory.archive and the socket directory.
 [Unit]
 Description=paseka archive
+OnFailure=paseka-alert@%N.service
 # Ordered after the engine so the first pull finds its socket, but not pulled in: the daemon
 # starts without the engine, and health names the failed pull.
 After=paseka-engine.service
@@ -15,6 +16,7 @@ Type=exec
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 ExecStart=%h/.local/bin/paseka-memory serve
 Restart=on-failure
+RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s

@@ -251,7 +251,7 @@ fn run_reconcile(
 /// Publishes the C1 `unit_failed` event of `unit`, its result the manager's
 /// `MONITOR_SERVICE_RESULT`, through the daemon of the config `flag` names: exit 0 and the event
 /// id; 2 with one stderr line and nothing sent when the variable is unset or an argument or the
-/// config is unusable; 1 with one stderr line when the journal cannot be read or the inbox
+/// config is unusable; 1 with one stderr line when the host name cannot be read or the inbox
 /// cannot be reached or refuses.
 fn run_unit_failed(unit: &OsStr, flag: Option<&Path>) -> ExitCode {
     let refuse = |reason: &str| {
