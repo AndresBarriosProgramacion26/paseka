@@ -37,9 +37,10 @@ reusing a copy whose database is unchanged, streams each command state's output 
 `copy_from` source. Then it removes the repository's stale locks with `restic unlock` (those of a
 restic of this host that no longer runs, or not refreshed for 30 minutes), forgets the host's
 `nightly` snapshots by the retention, never one carrying a tag of `keep_tags`, and runs
-`restic check`. A failed `unlock` is one `warning: unlock <REPO>: ...` line and the run goes on. The schema and its refusals are ADR-0118
-section 4. A `<CONFIG_HOME>/paseka/backup.env` makes every command exit 1 with one line naming
-it: its values go into `backup.toml` and a manifest, then remove it.
+`restic check`. A failed `unlock` is one `warning: unlock <REPO>: ...` line and the run goes on.
+The schema and its refusals are ADR-0118 section 4. A `<CONFIG_HOME>/paseka/backup.env` makes
+every command exit 1 with one line naming it: its values go into `backup.toml` and a manifest,
+then remove it.
 
 Keep `<KEY>` apart from the host as well: no repository can be read without it.
 

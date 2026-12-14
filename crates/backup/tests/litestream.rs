@@ -12,7 +12,8 @@ use paseka_backup::replicate::OFF;
 use rusqlite::Connection;
 
 use common::{
-    Core, KEY_ID, Root, S3_SECRET, add_rows, core, enable, make_db, put_r2_entry, s, stderr, stdout,
+    Core, KEY_ID, Root, S3_SECRET, add_rows, core, enable, make_db, put_r2_entry, s, side, stderr,
+    stdout,
 };
 
 /// The default age key, written.
@@ -263,13 +264,6 @@ fn replica_restore_gives_litestream_its_argv_and_checks_the_output() {
             .iter()
             .any(|l| l.starts_with("LITESTREAM_AGE_IDENTITY="))
     );
-}
-
-/// The file beside `db` named with `suffix`, such as its `-wal`.
-fn side(db: &Path, suffix: &str) -> PathBuf {
-    let mut path = db.as_os_str().to_owned();
-    path.push(suffix);
-    PathBuf::from(path)
 }
 
 /// The rows of `items` in a copy of `db` without its side files.
