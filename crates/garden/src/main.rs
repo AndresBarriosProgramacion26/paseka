@@ -24,10 +24,10 @@
 //! entry on stdout, exit 0; a store failure is one stderr line, exit 1; bad arguments or a
 //! missing store, exit 2.
 //!
-//! `paseka-garden owner namesakes STORE [--apply] [--max-facts N]`: lists the people named like
-//! the owner's entity in the store file `STORE` and, with `--apply`, merges those with at most `N`
-//! (default 1) current facts into it ([`namesakes::merge`]); the report and exit codes are in
-//! `README.md`.
+//! `paseka-garden owner namesakes STORE [--apply] [--max-facts N]`: lists the people, events,
+//! visits and preferences named like the owner's entity in the store file `STORE` and, with
+//! `--apply`, merges those with at most `N` (default 1) current facts into it
+//! ([`namesakes::merge`]); the report and exit codes are in `README.md`.
 
 #![forbid(unsafe_code)]
 

@@ -1,5 +1,6 @@
-//! The owner's namesakes: live people other than the owner's entity whose name or an alias is
-//! alike one of its names, and their merge into it (`paseka-garden owner namesakes`).
+//! The owner's namesakes: live people, events, visits and preferences other than the owner's
+//! entity whose name or an alias is alike one of its names, and their merge into it
+//! (`paseka-garden owner namesakes`).
 
 use std::collections::BTreeSet;
 
@@ -39,23 +40,35 @@ pub struct Namesake {
     pub fate: Fate,
 }
 
-/// The owner's namesakes by id: the live entities of kind person other than [`store::OWNER`]
-/// with a name or an alias alike the name or an alias of [`store::OWNER`] on a level of the
-/// edge's name resolution: equal, an equal transliteration, or one edit apart.
+/// The owner's namesakes by id: the live entities other than [`store::OWNER`], of kind person
+/// or of a kind a name does not identify ([`EntityKind::is_identity`]), with a name or an alias
+/// alike the name or an alias of [`store::OWNER`] on a level of the edge's name resolution:
+/// equal, an equal transliteration, or one edit apart.
 ///
 /// # Errors
 ///
-/// [`StoreError::NotFound`] when the store has no entity [`store::OWNER`]; SQLite errors.
+/// [`StoreError::NotFound`] when the store has no entity [`store::OWNER`];
+/// [`StoreError::Invalid`] when it is not a person; SQLite errors.
 pub fn find(store: &Store) -> Result<Vec<EntityId>, StoreError> {
     let owner_id = EntityId(store::OWNER.to_owned());
     let owner = store
         .entity(&owner_id)?
         .ok_or_else(|| StoreError::NotFound(format!("entity {}", store::OWNER)))?;
+    if owner.kind != EntityKind::Person {
+        return Err(StoreError::Invalid(format!(
+            "entity {} is a {}, not a person: set [garden.owner] and restart the daemon once, \
+             which keeps it as a person",
+            store::OWNER,
+            owner.kind
+        )));
+    }
     let ids: BTreeSet<EntityId> = store
         .entity_names()?
         .into_iter()
         .filter(|(id, kind, name)| {
-            *kind == EntityKind::Person && *id != owner_id && names_alike(&owner, name)
+            (*kind == EntityKind::Person || !kind.is_identity())
+                && *id != owner_id
+                && names_alike(&owner, name)
         })
         .map(|(id, _, _)| id)
         .collect();
@@ -63,8 +76,8 @@ pub fn find(store: &Store) -> Result<Vec<EntityId>, StoreError> {
 }
 
 /// Every namesake of [`find`] and, with `apply`, the merge at `at` of each with at most
-/// `max_facts` current facts into [`store::OWNER`] by [`Store::merge_entities`], asked by the
-/// owner. A refused merge is reported and the run goes on; without `apply` nothing changes.
+/// `max_facts` current facts into [`store::OWNER`] by [`Store::merge_owner_namesake`], asked by
+/// the owner. A refused merge is reported and the run goes on; without `apply` nothing changes.
 ///
 /// # Errors
 ///
@@ -76,7 +89,6 @@ pub fn merge(
     apply: bool,
     at: UnixTime,
 ) -> Result<Vec<Namesake>, StoreError> {
-    let owner = EntityId(store::OWNER.to_owned());
     let origin = MergeOrigin {
         by: decisions::OWNER.to_owned(),
         judge: None,
@@ -88,7 +100,7 @@ pub fn merge(
         let fate = if facts > max_facts {
             Fate::OverBound
         } else if apply {
-            match store.merge_entities(&id, &owner, &origin, at) {
+            match store.merge_owner_namesake(&id, &origin, at) {
                 Ok(merged) => Fate::Merged(merged.id),
                 Err(StoreError::Invalid(why)) => Fate::Refused(why),
                 Err(e) => return Err(e),
