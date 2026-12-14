@@ -16,6 +16,7 @@ StartLimitIntervalSec=0
 Type=exec
 ExecStart=%h/.local/bin/paseka-intake serve --listen 127.0.0.1:8793 --state %S/paseka-intake
 Restart=on-failure
+RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s

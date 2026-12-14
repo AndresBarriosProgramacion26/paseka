@@ -35,9 +35,9 @@ inbox with no uncertain event must end with ``Result=success`` and send nothing 
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` event of the unit
 in the owner inbox with that ``Result``, the host and a journal, and send nothing; with
-``paseka-inbox.service``
-stopped, after a ``reset-failed``, the next failed run's alert must send one ``sendMessage`` to the
-owner naming the unit and the inbox that did not take the event, and, while the fake Bot API also
+``paseka-inbox.service`` stopped, after a ``reset-failed``, the next failed run's alert must send
+one ``sendMessage`` to the owner naming the unit and the inbox that did not take the event, and,
+while the fake Bot API also
 refuses ``sendMessage``, the run after must leave the alert ``failed`` with ``Result=exit-code`` and
 ``ExecMainStatus=1``, the exit of ``paseka-tg notify`` for a failed send, once, and nothing sent;
 the inbox is started again (ADR-0097 section 6).
@@ -84,7 +84,9 @@ a turn of ``paseka-engine`` must end ``completed``, and after the fake qb is sto
 and socket deleted and made again and the fake qb started, the next turn too, with the same main
 pid and no restart; then SIGABRT, what a panic raises under ``panic = "abort"``, must get
 ``paseka-engine`` restarted with the owner session's turn in flight and the session idle in
-``paseka status``, and ``paseka-tg`` restarted.
+``paseka status``, with no run of ``paseka-alert@paseka-engine.service`` and no ``unit_failed``
+event of the engine, since a restart within the start limit is no failure (``RestartMode=direct``),
+and ``paseka-tg`` restarted.
 
 MODE ``system`` installs with ``sudo`` the system units of ``deploy/systemd/system`` with their
 placeholders filled for the runner's account (ADR-0069 section 4) and starts the engine there
@@ -767,7 +769,8 @@ def engine_abort(
     qb: FakeQb, values: dict[str, str | int | bool], paseka: Path, config: Path
 ) -> str:
     """Starts a turn of the owner session that the fake qb holds, aborts `paseka-engine` and checks
-    that `paseka status` exits 0 with the session idle after the restart."""
+    that `paseka status` exits 0 with the session idle after the restart, and that the restart
+    started no run of the engine's failure alert and stored no `unit_failed` event of it."""
     socket_path = str(values["engine.c6_socket"])
     session = str(values["engine.owner_session"])
     submitted, _ = call(socket_path, "submit_turn", {"session": session, "prompt": "abort probe"})
@@ -782,15 +785,23 @@ def engine_abort(
     before, _ = call(socket_path, "status", {"session": session})
     if not before["running"]:
         raise Failure(f"the session does not run turn {turn}: {before}")
-    restart_line = aborted("paseka-engine.service")
+    cursor = journal_cursor()
+    restart_line = aborted(ENGINE)
     lines = status_up(paseka, config).splitlines()
     session_line = next((line for line in lines if line.startswith("session: ")), "")
     if not session_line.startswith(f"session: {session} idle "):
         raise Failure(f"{restart_line}; paseka status shows {session_line!r}")
     last = next((line for line in lines if line.startswith("last turn: ")), "")
+    alert = f"paseka-alert@{ENGINE}"
+    time.sleep(ALERT_HOLD_SECONDS)
+    started = [x for x in unit_lines_after(cursor, alert)
+               if f"{alert}/start" in x or f"Starting {alert}" in x]
+    events = unit_events(values, ENGINE)
+    if started or events:
+        raise Failure(f"{restart_line}; {alert} started: {started}; unit_failed events: {events}")
     return (
         f"turn {turn} reached the fake qb and runs; {restart_line}; paseka status exit 0, "
-        f"{session_line}; {last}"
+        f"{session_line}; {last}; no run of {alert}, no unit_failed event"
     )
 
 

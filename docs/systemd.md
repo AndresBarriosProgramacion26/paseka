@@ -177,8 +177,10 @@ event of the owner inbox with the unit's `Result` and its journal's tail, and th
 it. Only when that exits non-zero, the inbox down or refusing, does it pipe three lines into
 `paseka-tg notify`: `paseka: <unit> failed on <host>, Result <result>.`, `The owner inbox could
 not take its event.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the
-failure. A daemon with `Restart=on-failure` starts it only when the manager gives up restarting
-it, at its start limit. It runs in `paseka.slice` with the hardening of `paseka-uncertain.service`
+failure. Each daemon with `Restart=` sets `RestartMode=direct`, so a restart within the start
+limit passes no failed state and the alert starts only when the manager gives up: at the start
+limit, or for an exit `RestartPreventExitStatus=` names. A daemon with
+`StartLimitIntervalSec=0` therefore alerts only on such an exit. It runs in `paseka.slice` with the hardening of `paseka-uncertain.service`
 and writes nothing. A failed notice fails it with the line of `paseka-tg notify` in its journal
 (`journalctl --user -u 'paseka-alert@*'`), where the reason the inbox did not take the event
 also is; it has no `Restart=`, no `OnFailure=` and no `[Install]`, so nothing enables it and it

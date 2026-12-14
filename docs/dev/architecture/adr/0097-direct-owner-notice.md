@@ -129,11 +129,13 @@ backup and its replicas), the canary's `paseka-canary.service` and `paseka-canar
 and the project's `paseka-intake.service`. The template does not name itself. The system units of
 `deploy/systemd/system` do not name it. The manager starts `paseka-alert@<name>.service`, e.g.
 `paseka-alert@paseka-backup.service`, each time that unit enters the failed state, whatever its
-state before the run. A unit with `Restart=` passes no failed state while the manager restarts
-it: it enters the failed state, and starts its alert, only once the manager gives up, at its
-start limit (`StartLimitBurst=` within `StartLimitIntervalSec=`), or for an exit
-`RestartPreventExitStatus=` names; one with `StartLimitIntervalSec=0` never gives up. A unit
-stopped by hand or by the canary does not fail. The template serves services: it names the
+state before the run. Each unit with `Restart=` also sets `RestartMode=direct`: since systemd
+254 the default `RestartMode=normal` passes the failed state before each automatic restart and
+so starts `OnFailure=` on every crash, while with `direct` a restart within the start limit
+passes no failed state. Such a unit therefore starts its alert only when the manager gives up:
+at its start limit (`StartLimitBurst=` within `StartLimitIntervalSec=`), or for an exit
+`RestartPreventExitStatus=` names. A unit with `StartLimitIntervalSec=0` has no start limit, so it
+alerts only on such an exit. A unit stopped by hand or by the canary does not fail. The template serves services: it names the
 failed unit `<name>.service`.
 
 - The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of

@@ -16,6 +16,7 @@ Nice=10
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 ExecStart=%h/.local/bin/paseka-connectors serve
 Restart=on-failure
+RestartMode=direct
 RestartSec=2s
 RestartSteps=5
 RestartMaxDelaySec=60s
