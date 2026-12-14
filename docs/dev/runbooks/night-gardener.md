@@ -86,7 +86,8 @@ not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the i
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
 `d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
-Nothing is sent to the model and nothing is written. The sum of `usd` is what a full pass costs at
+Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
+counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
 
 Roll back: nothing to undo.
@@ -108,6 +109,13 @@ connection to the garden, the archive or the gateway lost before the answer are 
 most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
 `failed` (exit 1) names the daemon or the gateway error, with `after <n> tries` when the tries ran
 out; what was done before it stays done.
+
+Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
+the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
+the call fails after its tries), the line ends with `; archive pull failed: <error>` before
+`; report`, naming the call's failure and the archive's `sync_error`; the run goes on with the
+archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archive pulls from
+(`docs/dev/runbooks/memory-archive.md`).
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
@@ -139,6 +147,8 @@ last `total` line:
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
   `dropped` the candidates dropped for breaking their schema,
   `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
+  `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
+  holds why that pull failed (`null` when it did not);
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).

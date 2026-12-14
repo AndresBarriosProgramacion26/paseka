@@ -15,7 +15,8 @@
 //! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
 //! pass over stage e's walk with its report of every pair, judging only or applying; and a call
 //! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
-//! applies nothing twice.
+//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
+//! a failed pull named in the summary while the walk goes on.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -300,11 +301,31 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
     );
 }
 
-/// An archive serving `entries` of the source `old-runtime` by `seq`, whose forest keeps every
-/// `forest_put` and replaces a current record of the same session sharing a link, as the archive
-/// does.
-fn fake_archive(entries: Vec<c10::Listed>) -> FakeGateway {
+/// An archive serving `listed` of the source `old-runtime` by `seq` and `pending` of the source
+/// `dialogue` once a `sync` pulled them, whose forest keeps every `forest_put` and replaces a
+/// current record of the same session sharing a link, as the archive does.
+fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
+    let entries: Arc<Mutex<Vec<(&str, c10::Listed)>>> = Arc::new(Mutex::new(
+        listed.into_iter().map(|e| ("old-runtime", e)).collect(),
+    ));
+    let pending = Mutex::new(pending);
+    let pulled = Arc::clone(&entries);
+    fake.respond(
+        "POST /v1/sync",
+        Box::new(move |_| {
+            let put = std::mem::take(&mut *pending.lock().unwrap());
+            let answer = c10::SyncResponse {
+                put: put.len() as u64,
+                synced: true,
+            };
+            pulled
+                .lock()
+                .unwrap()
+                .extend(put.into_iter().map(|e| ("dialogue", e)));
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
     let forest: Mutex<Vec<(c10::ForestPutRequest, bool)>> = Mutex::default();
     fake.respond(
         "POST /v1/forest_put",
@@ -334,9 +355,11 @@ fn fake_archive(entries: Vec<c10::Listed>) -> FakeGateway {
             let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
             let after = list.after.unwrap_or(0);
             let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
+            let entries = entries.lock().unwrap();
             let rest: Vec<&c10::Listed> = entries
                 .iter()
-                .filter(|e| list.source == "old-runtime" && e.seq > after)
+                .filter(|(source, e)| list.source == *source && e.seq > after)
+                .map(|(_, e)| e)
                 .collect();
             let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
             let answer = json!({"entries": page, "more": rest.len() > limit});
@@ -405,11 +428,15 @@ struct Rig {
 
 impl Rig {
     fn new(script: Vec<Answer>, entries: Vec<c10::Listed>) -> Self {
+        Self::with_archive(script, fake_archive(entries, Vec::new()))
+    }
+
+    fn with_archive(script: Vec<Answer>, archive: FakeGateway) -> Self {
         let state = Arc::new(Mutex::new(GardenState::default()));
         Self {
             gateway: FakeGateway::start(script),
             garden: fake_garden(&state),
-            archive: fake_archive(entries),
+            archive,
             state,
             dir: Scratch::new(),
         }
@@ -1414,6 +1441,11 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     assert!(state.seeds[0].done.is_none() && !state.queue[0].2 && state.proposed.is_empty());
     drop(state);
     assert_eq!(rig.gateway.requests().len(), 0);
+    assert_eq!(
+        sent(&rig.archive, "POST /v1/sync"),
+        0,
+        "a dry run asks for no pull"
+    );
 }
 
 #[test]
@@ -2463,4 +2495,110 @@ fn a_rejection_other_than_busy_and_a_busy_merge_done_end_the_run_at_once() {
         (1, 0)
     );
     assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
+}
+
+/// Three history answers for the three sessions of [`history`].
+fn three_answers() -> Vec<Answer> {
+    (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect()
+}
+
+/// An archive's `health` answer naming `sync_error`.
+fn health(sync_error: Option<&'static str>) -> fake_gateway::Responder {
+    Box::new(move |_| {
+        let health = c10::Health {
+            version: "paseka-memory 0.0.0".to_owned(),
+            items: 12,
+            forest: None,
+            last_sync_at: None,
+            sync_error: sync_error.map(str::to_owned),
+            skipped: None,
+        };
+        json_bytes(200, &serde_json::to_vec(&health).unwrap())
+    })
+}
+
+#[test]
+fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
+    let rig = Rig::with_archive(three_answers(), fake_archive(Vec::new(), history()));
+    let mut settings = rig.settings();
+    settings.sources = vec!["dialogue".to_owned()];
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let targets: Vec<String> = rig.archive.requests().iter().map(Request::target).collect();
+    assert_eq!(targets[..2], ["POST /v1/sync", "POST /v1/list"]);
+    assert_eq!(sent(&rig.archive, "POST /v1/sync"), 1);
+    let sessions: Vec<(String, String)> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| (p.source, p.session))
+        .collect();
+    assert_eq!(
+        sessions,
+        ["s-1", "s-2", "s-3"].map(|s| ("dialogue".to_owned(), s.to_owned()))
+    );
+    assert_eq!((totals.sessions, totals.pulled), (3, 12));
+    assert_eq!(totals.pull_error, None);
+    assert!(totals.line(&stop, 1.0).ends_with(" in 1 s"));
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["pulled"], &total["pull_error"]),
+        (&json!(12), &Value::Null)
+    );
+}
+
+#[test]
+fn a_pull_the_engine_did_not_finish_is_named_and_the_history_reads_the_archive_as_it_is() {
+    let rig = Rig::new(three_answers(), history());
+    let unsynced = c10::SyncResponse {
+        put: 2,
+        synced: false,
+    };
+    rig.archive.answer_once(
+        "POST /v1/sync",
+        json_bytes(200, &serde_json::to_vec(&unsynced).unwrap()),
+    );
+    rig.archive.respond(
+        "POST /v1/health",
+        health(Some("engine: connection refused")),
+    );
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 3);
+    let why = "sync_error: engine: connection refused";
+    assert_eq!(
+        (totals.pulled, totals.pull_error.as_deref()),
+        (2, Some(why))
+    );
+    assert!(
+        totals
+            .line(&stop, 1.0)
+            .ends_with(&format!(" in 1 s; archive pull failed: {why}"))
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["stop"], &total["pull_error"]),
+        (&json!("done"), &json!(why))
+    );
+}
+
+#[test]
+fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
+    let rig = Rig::new(three_answers(), history());
+    for _ in 0..night::TRIES {
+        rig.archive.answer_once("POST /v1/sync", busy());
+    }
+    rig.archive.respond("POST /v1/health", health(None));
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sent(&rig.archive, "POST /v1/sync"),
+        usize::try_from(night::TRIES).unwrap()
+    );
+    assert_eq!(totals.sessions, 3);
+    assert_eq!(
+        totals.pull_error,
+        Some(format!(
+            "archive refused the call: 503 busy: database is locked after {} tries",
+            night::TRIES
+        ))
+    );
 }
