@@ -575,12 +575,16 @@ pub enum CallError {
     TooLong(String),
     /// The call timed out; the run stops as for [`CallError::Gateway`], counted apart.
     Timeout(String),
+    /// The connection was lost before a terminal event; the call may be sent again.
+    Lost(String),
 }
 
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gateway(e) | Self::TooLong(e) | Self::Timeout(e) => f.write_str(e),
+            Self::Gateway(e) | Self::TooLong(e) | Self::Timeout(e) | Self::Lost(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -640,6 +644,16 @@ fn gateway_error(error: &GatewayError) -> CallError {
     }
 }
 
+/// The [`CallError`] of a failed turn.
+fn turn_error(e: gateway::Error) -> CallError {
+    match e {
+        gateway::Error::Rejected { error, .. } => gateway_error(&error),
+        gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
+        e if e.lost() => CallError::Lost(format!("gateway: {e}")),
+        e => CallError::Gateway(format!("gateway: {e}")),
+    }
+}
+
 impl Model for Gateway {
     fn call(&mut self, system: &str, prompt: &str) -> Result<Reply, CallError> {
         self.calls += 1;
@@ -655,18 +669,11 @@ impl Model for Gateway {
             request_id: format!("night-{}-{}", self.run, self.calls),
         };
         let deadline = Instant::now() + self.timeout;
-        let mut turn = self.client.turn(&request).map_err(|e| match e {
-            gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
-            e => CallError::Gateway(format!("gateway: {e}")),
-        })?;
+        let mut turn = self.client.turn(&request).map_err(turn_error)?;
         turn.set_deadline(deadline);
         let (mut text, mut usage, mut model) = (String::new(), None, None);
         for event in turn {
-            let event = event.map_err(|e| match e {
-                gateway::Error::Rejected { error, .. } => gateway_error(&error),
-                gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
-                e => CallError::Gateway(format!("gateway: {e}")),
-            })?;
+            let event = event.map_err(turn_error)?;
             match event.r#type {
                 EventType::TextDelta => text.push_str(event.text.as_deref().unwrap_or_default()),
                 EventType::Usage => usage = event.usage,

@@ -47,6 +47,9 @@ const MAX_TOKENS: &str = "the answer hit max_tokens";
 const FORGET_PAGE: u64 = 100;
 /// Runs a session may fail in before the cursor passes it.
 pub const GIVE_UP_AFTER: u32 = 3;
+/// Most tries of one call to the garden, the archive or the gateway: the waits between them
+/// total at most 31 times [`Settings::retry_base`].
+pub const TRIES: u32 = 6;
 
 /// A stage of the night.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +214,9 @@ pub struct Totals {
     pub merge_usd: f64,
     /// Merge judge calls that timed out.
     pub merge_timeouts: u64,
+    /// Calls to the garden, the archive or the gateway sent again after a `busy` answer or a
+    /// lost connection.
+    pub repeated: u64,
 }
 
 impl Totals {
@@ -242,8 +248,13 @@ impl Totals {
     /// The one-line summary on stderr.
     #[must_use]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
+        let repeated = if self.repeated > 0 {
+            format!(" repeated {}", self.repeated)
+        } else {
+            String::new()
+        };
         let mut line = format!(
-            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4} in {seconds:.0} s",
+            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4}{repeated} in {seconds:.0} s",
             stop.word(),
             self.taken,
             self.proposed,
@@ -313,6 +324,7 @@ impl Totals {
         });
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
+        total["repeated"] = self.repeated.into();
         total
     }
 }
@@ -385,6 +397,26 @@ enum Extracted<T> {
     Failed(&'static str),
     /// The budget does not allow the call.
     OverBudget,
+}
+
+/// Which failures a call to the garden or the archive is sent again after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    /// The call reads, or a unit of work it already applied answers as before: sent again after
+    /// `busy` and after a lost connection.
+    Always,
+    /// One unit of work that `busy` rolled back but a lost answer may have applied: sent again
+    /// after `busy` only.
+    Busy,
+}
+
+/// `why` with the number of tries when there was more than one.
+fn tried(why: String, tries: u32) -> Fail {
+    if tries > 1 {
+        format!("{why} after {tries} tries")
+    } else {
+        why
+    }
 }
 
 /// The budget a model call spends from.
@@ -553,6 +585,33 @@ impl Night<'_> {
         append(self.report.as_mut(), value)
     }
 
+    /// The answer of `call` to the garden or the archive, sent again after a failure `repeat`
+    /// covers until [`TRIES`] tries; the last failure ends the run.
+    fn send<T>(
+        &mut self,
+        repeat: Repeat,
+        mut call: impl FnMut() -> Result<T, client::Error>,
+    ) -> Result<T, Fail> {
+        let mut tries = 1;
+        loop {
+            match call() {
+                Ok(answer) => return Ok(answer),
+                Err(e) if tries < TRIES && (e.busy() || (repeat == Repeat::Always && e.lost())) => {
+                    self.back_off(tries);
+                    tries += 1;
+                }
+                Err(e) => return Err(tried(daemon(&e), tries)),
+            }
+        }
+    }
+
+    /// Counts a repeat and waits before the try after `tries`: [`Settings::retry_base`],
+    /// doubled for each try after the first.
+    fn back_off(&mut self, tries: u32) {
+        self.totals.repeated += 1;
+        std::thread::sleep(self.settings.retry_base * 2_u32.pow(tries - 1));
+    }
+
     fn garden(&self) -> Result<Garden, Fail> {
         need(self.settings.garden.as_ref(), config::GARDEN_SOCKET).map(Garden::new)
     }
@@ -601,21 +660,22 @@ impl Night<'_> {
         let garden = self.garden()?;
         let mut after = None;
         loop {
-            let rows = garden
-                .forget_take(&ForgetTakeRequest {
-                    limit: Some(FORGET_PAGE),
-                    after,
-                })
-                .map_err(|e| daemon(&e))?
+            let rows = self
+                .send(Repeat::Always, || {
+                    garden.forget_take(&ForgetTakeRequest {
+                        limit: Some(FORGET_PAGE),
+                        after,
+                    })
+                })?
                 .rows;
             let Some(last) = rows.last() else {
                 return Ok(Stop::Done);
             };
             after = Some(last.id);
             let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
-            let done = garden
-                .forget_done(&ForgetDoneRequest { ids })
-                .map_err(|e| daemon(&e))?;
+            let done = self.send(Repeat::Always, || {
+                garden.forget_done(&ForgetDoneRequest { ids: ids.clone() })
+            })?;
             let closed = done.items.iter().filter(|i| i.closed).count() as u64;
             self.totals.forget_rows += rows.len() as u64;
             self.totals.cleared += closed;
@@ -628,12 +688,13 @@ impl Night<'_> {
         let mut estimate = Estimate::default();
         let mut after = None;
         loop {
-            let rows = garden
-                .forget_take(&ForgetTakeRequest {
-                    limit: Some(FORGET_PAGE),
-                    after,
-                })
-                .map_err(|e| daemon(&e))?
+            let rows = self
+                .send(Repeat::Always, || {
+                    garden.forget_take(&ForgetTakeRequest {
+                        limit: Some(FORGET_PAGE),
+                        after,
+                    })
+                })?
                 .rows;
             let Some(last) = rows.last() else { break };
             after = Some(last.id);
@@ -674,17 +735,17 @@ impl Night<'_> {
         (batches, straight)
     }
 
-    fn take(&self, garden: &Garden, after: Option<String>) -> Result<Vec<SeedRecord>, Fail> {
+    fn take(&mut self, garden: &Garden, after: Option<String>) -> Result<Vec<SeedRecord>, Fail> {
         #[allow(clippy::cast_precision_loss)]
         let until = Some(self.started as f64);
-        garden
-            .seedbed_take(&SeedbedTakeRequest {
+        self.send(Repeat::Always, || {
+            garden.seedbed_take(&SeedbedTakeRequest {
                 limit: Some(MAX_SEED_BATCH as u64),
                 until,
-                after,
+                after: after.clone(),
             })
-            .map(|r| r.records)
-            .map_err(|e| daemon(&e))
+        })
+        .map(|r| r.records)
     }
 
     fn seedbed(&mut self) -> Result<Stop, Fail> {
@@ -792,11 +853,11 @@ impl Night<'_> {
     fn done(&mut self, garden: &Garden, items: &[SeedbedDoneItem]) -> Result<Value, Fail> {
         let mut stats = Totals::default();
         for chunk in items.chunks(MAX_SEED_BATCH) {
-            let answer = garden
-                .seedbed_done(&SeedbedDoneRequest {
+            let answer = self.send(Repeat::Always, || {
+                garden.seedbed_done(&SeedbedDoneRequest {
                     items: chunk.to_vec(),
                 })
-                .map_err(|e| daemon(&e))?;
+            })?;
             for outcome in answer.items.iter().flat_map(|i| &i.outcomes) {
                 stats.proposed += 1;
                 stats.count(outcome);
@@ -863,10 +924,20 @@ impl Night<'_> {
                 }
                 return Ok((Extracted::Failed(why), 1, usage));
             }
-            let Some(model) = self.model.as_deref_mut() else {
-                return Err("no model".to_owned());
+            let mut tries = 1;
+            let reply = loop {
+                let Some(model) = self.model.as_deref_mut() else {
+                    return Err("no model".to_owned());
+                };
+                match model.call(system, &prompt) {
+                    Err(CallError::Lost(_)) if tries < TRIES => {
+                        self.back_off(tries);
+                        tries += 1;
+                    }
+                    reply => break reply,
+                }
             };
-            let reply = match model.call(system, &prompt) {
+            let reply = match reply {
                 Ok(reply) => reply,
                 Err(CallError::TooLong(_)) => {
                     return Ok((Extracted::Failed("too long for the model"), attempt, usage));
@@ -883,6 +954,7 @@ impl Night<'_> {
                     return Err(e);
                 }
                 Err(CallError::Gateway(e)) => return Err(e),
+                Err(CallError::Lost(e)) => return Err(tried(e, tries)),
             };
             let (tokens_in, tokens_out, usd) = self.charge(&reply, estimate);
             if self.spender != Spender::Extraction && reply.model.is_some() {
@@ -993,13 +1065,14 @@ impl Night<'_> {
             if self.judge_budget.exhausted() {
                 return Ok(Stop::SpendLimit);
             }
-            let page = garden
-                .reconcile_take(&ReconcileTakeRequest {
-                    limit: Some(MAX_JUDGE_BATCH as u64),
-                    after,
-                    hint: None,
-                })
-                .map_err(|e| daemon(&e))?
+            let page = self
+                .send(Repeat::Always, || {
+                    garden.reconcile_take(&ReconcileTakeRequest {
+                        limit: Some(MAX_JUDGE_BATCH as u64),
+                        after,
+                        hint: None,
+                    })
+                })?
                 .items;
             let Some(last) = page.last() else {
                 return Ok(Stop::Done);
@@ -1091,18 +1164,20 @@ impl Night<'_> {
         garden: &Garden,
         items: Vec<ReconcileJudged>,
     ) -> Result<Vec<crate::wire::c7::ReconcileDoneItem>, Fail> {
-        let stats = self.judge_stats.wire();
+        let mut stats = self.judge_stats.wire();
         if items.is_empty() && stats.is_none() {
             return Ok(Vec::new());
         }
         let label = self.judge_label(PROMPT_VERSION);
-        let answer = garden
-            .reconcile_done(&ReconcileDoneRequest {
-                judge: label,
-                items,
-                stats,
+        // The garden adds the counts in a unit of work before the items, so a repeat leaves them
+        // out: it may lose them, never count them twice.
+        let answer = self.send(Repeat::Always, || {
+            garden.reconcile_done(&ReconcileDoneRequest {
+                judge: label.clone(),
+                items: items.clone(),
+                stats: stats.take(),
             })
-            .map_err(|e| daemon(&e))?;
+        })?;
         self.judge_stats = JudgeCounts::default();
         Ok(answer.items)
     }
@@ -1116,13 +1191,14 @@ impl Night<'_> {
             .max_prompt_tokens
             .saturating_sub(estimate_tokens(JUDGE_SYSTEM));
         loop {
-            let page = garden
-                .reconcile_take(&ReconcileTakeRequest {
-                    limit: Some(MAX_JUDGE_BATCH as u64),
-                    after,
-                    hint: Some(false),
-                })
-                .map_err(|e| daemon(&e))?
+            let page = self
+                .send(Repeat::Always, || {
+                    garden.reconcile_take(&ReconcileTakeRequest {
+                        limit: Some(MAX_JUDGE_BATCH as u64),
+                        after,
+                        hint: Some(false),
+                    })
+                })?
                 .items;
             let Some(last) = page.last() else { break };
             after = Some(last.seq);
@@ -1146,7 +1222,7 @@ impl Night<'_> {
     /// The entries of `source` after `after`: up to `end` when given, else a new window of at
     /// most [`WINDOW`] entries.
     fn window(
-        &self,
+        &mut self,
         archive: &Archive,
         source: &str,
         after: u64,
@@ -1155,14 +1231,15 @@ impl Night<'_> {
         let mut entries: Vec<Listed> = Vec::new();
         let mut cursor = after;
         loop {
-            let page = archive
-                .list(&ListRequest {
+            let text_chars = Some(self.settings.message_chars as u64);
+            let page = self.send(Repeat::Always, || {
+                archive.list(&ListRequest {
                     source: source.to_owned(),
                     after: Some(cursor),
                     limit: Some(LIST_PAGE),
-                    text_chars: Some(self.settings.message_chars as u64),
+                    text_chars,
                 })
-                .map_err(|e| daemon(&e))?;
+            })?;
             let more = page.more;
             for entry in page.entries {
                 if end.is_some_and(|end| entry.seq > end) {
@@ -1375,7 +1452,7 @@ impl Night<'_> {
             let Some(request) = self.totals.screen(proposal) else {
                 continue;
             };
-            let answer = garden.propose(&request).map_err(|e| daemon(&e))?;
+            let answer = self.send(Repeat::Busy, || garden.propose(&request))?;
             if answer.status == ProposalStatus::Seeded {
                 if !seeded.contains(&answer.proposal_id) {
                     seeded.push(answer.proposal_id);
@@ -1398,9 +1475,8 @@ impl Night<'_> {
         } else {
             self.done(garden, &items)?
         };
-        let forest = archive
-            .forest_put(&self.forest_record(source, part, summary, span))
-            .map_err(|e| daemon(&e))?;
+        let record = self.forest_record(source, part, summary, span);
+        let forest = self.send(Repeat::Always, || archive.forest_put(&record))?;
         line["outcome"] = "done".into();
         line["forest"] = forest.id.into();
         line["forest_status"] = forest.status.as_str().into();
