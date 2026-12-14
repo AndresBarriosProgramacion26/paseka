@@ -162,11 +162,11 @@ fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_
     let found = g.garden_search(&search("born", None, false), 200).unwrap();
     let f = &found.response.facts[0];
     assert_eq!(f.fact_id, r.fact_id);
-    assert_eq!(f.valid_from, birth as f64);
+    assert_eq!(Some(f.valid_from), req.valid_from);
     let then = g
         .garden_search(&search("born", Some(150.0), false), 200)
         .unwrap();
-    assert_eq!(then.response.facts[0].valid_from, birth as f64);
+    assert_eq!(Some(then.response.facts[0].valid_from), req.valid_from);
     let facts = g
         .store()
         .facts_of(&EntityId("ada-example".into()), 200, 200)
