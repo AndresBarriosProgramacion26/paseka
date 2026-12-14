@@ -190,9 +190,36 @@ it to its `StateDirectory`), owner-only:
 Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are theirs.
 
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
-digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> tokens <in>/<out> usd <x>
-[repeated <n>] in <s> s`, then `: <error>` when the run failed and `; archive pull failed: <error>`
-when the pull before stage c failed (section 2).
+digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waiting <n> judged <n>
+tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
+`; archive pull failed: <error>` when the pull before stage c failed (section 2), and, when stage c
+is selected, one segment per configured source in configuration order:
+
+- `; <source> taken <n> [skipped <n> (<reason> <n>, ...)] [stopped]`: `taken` counts the entries
+  in a session or part stage c sent and the model answered; `skipped` the entries it listed and
+  did not take, by reason in the order below, a reason of 0 left out and the parenthesis absent
+  when nothing was skipped. `stopped` marks a source the run stopped inside; its entries after
+  the window being walked were not listed and are not counted.
+- `; <source> empty`: the walk read the source to its end and its `list` gave no entry after the
+  cursor and no failed part to try again.
+- `; <source> not_reached`: the run stopped before the source, or before stage c.
+
+The reasons:
+
+- `role`: the entry's role is not one of `night.roles`, or its text is blank;
+- `no_session`: its `external_id` has no session key (section 4), the session's own row among them;
+- `given_up`: in a part given up in this run;
+- `waiting`: in a part that failed in this run and is tried again on a later run;
+- `earlier`: in a part an earlier run did, listed again because that run stopped inside its window;
+- `not_reached`: in a part of the listed window the run stopped before (session limit, spend
+  limit, failure).
+
+A failed part tried again counts only its own messages; the rest of its closed window was counted
+by the run that walked it. C10 `list` answers a source name the archive does not hold as it
+answers a source with nothing after the cursor, so a misspelt name reads `empty` too. A dry run
+prints the same segments, counting as taken the parts it would send. The `total` line's `sources`
+holds the same per source: `source`, `state` (`walked`, `empty`, `stopped` or `not_reached`),
+`taken`, `skipped` and `reasons`, an object of every reason with its count.
 
 ### 6. Money
 
