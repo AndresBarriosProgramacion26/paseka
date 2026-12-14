@@ -101,32 +101,40 @@ pub(crate) fn lexical(store: Store) -> Garden {
     )
 }
 
-/// Reads to the end of the connection; a reset after the answer also ends it.
-pub(crate) fn read_all(stream: &mut UnixStream) -> Vec<u8> {
+/// Reads to the end of the connection; a reset after the answer also ends it. The error names
+/// the read that failed, a timeout as no answer within the stream's timeout.
+pub(crate) fn read_all(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         match stream.read(&mut chunk) {
-            Ok(0) => return out,
+            Ok(0) => return Ok(out),
             Ok(n) => out.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return out,
+            Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return Ok(out),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                panic!("read: no answer within the stream's timeout: {e}")
+                return Err(format!("read: no answer within the stream's timeout: {e}"));
             }
-            Err(e) => panic!("read: {e}"),
+            Err(e) => return Err(format!("read: {e}")),
         }
     }
 }
 
-/// The status and body of one answer.
-pub(crate) fn parse(raw: &[u8]) -> (u16, Vec<u8>) {
-    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = std::str::from_utf8(&raw[..end]).unwrap();
-    assert!(head.contains("\r\nConnection: close"), "{head}");
-    let status = head["HTTP/1.1 ".len().."HTTP/1.1 ".len() + 3]
-        .parse()
-        .unwrap();
-    (status, raw[end + 4..].to_vec())
+/// The status and body of one answer; the error quotes an answer that is not one.
+pub(crate) fn parse(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    let unparsed = || format!("parse: {:?}", String::from_utf8_lossy(raw));
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(unparsed)?;
+    let head = std::str::from_utf8(&raw[..end]).map_err(|_| unparsed())?;
+    if !head.contains("\r\nConnection: close") {
+        return Err(unparsed());
+    }
+    let status = head
+        .get("HTTP/1.1 ".len().."HTTP/1.1 ".len() + 3)
+        .and_then(|code| code.parse().ok())
+        .ok_or_else(unparsed)?;
+    Ok((status, raw[end + 4..].to_vec()))
 }
 
 /// The bytes of a C7 request `POST <target>` with the JSON `body`.
@@ -146,7 +154,9 @@ pub(crate) fn served<C: Clock>(server: &mut Server<C>, sent: &[u8]) -> (u16, Vec
     client.write_all(sent).unwrap();
     client.shutdown(Shutdown::Write).unwrap();
     server.serve(stream);
-    parse(&read_all(&mut client))
+    read_all(&mut client)
+        .and_then(|raw| parse(&raw))
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The owner's name in [`owner_garden`].
