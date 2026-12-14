@@ -5,7 +5,8 @@ mod common;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -26,6 +27,7 @@ use paseka_contracts::generated::c6::{
     Error as EngineError, ErrorCode as EngineCode, IdleStatus, SessionStatus, TurnOutcome,
     TurnReport, TurnState,
 };
+use rustix::net::{AddressFamily, SocketType};
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const PASEKA: &str = env!("CARGO_BIN_EXE_paseka");
@@ -738,10 +740,25 @@ impl HiveFake {
 const UNAUTHORIZED: &[u8] =
     b"HTTP/1.1 401 Unauthorized\r\nServer: paseka-hive-mcp 9.9.9\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-/// A free loopback port nobody listens on.
-fn closed_port() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").to_string()
+/// A loopback address whose socket is bound and never listens: Linux refuses a connect there,
+/// and no listener can take its port while this value lives.
+struct Refused {
+    addr: String,
+    _socket: OwnedFd,
+}
+
+impl Refused {
+    fn new() -> Self {
+        let socket =
+            rustix::net::socket(AddressFamily::INET, SocketType::STREAM, None).expect("socket");
+        rustix::net::bind(&socket, &SocketAddr::from(([127, 0, 0, 1], 0))).expect("bind");
+        let bound = rustix::net::getsockname(&socket).expect("getsockname");
+        let addr = SocketAddr::try_from(bound).expect("an inet address");
+        Self {
+            addr: addr.to_string(),
+            _socket: socket,
+        }
+    }
 }
 
 #[test]
@@ -790,10 +807,9 @@ fn hive_mcp_down_is_its_line_with_the_reason_and_never_changes_the_exit_status()
         b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
     );
     let garbage = HiveFake::start(b"SSH-2.0-synthetic\r\n");
-    // Taken while the fakes hold their ports, so the kernel cannot hand this freed one to them.
-    let refused = closed_port();
+    let refused = Refused::new();
     for (addr, reason) in [
-        (refused, "connect: Connection refused"),
+        (refused.addr.clone(), "connect: Connection refused"),
         (other.addr.clone(), "answered 404, not 401"),
         (garbage.addr.clone(), "malformed answer"),
     ] {
@@ -805,7 +821,8 @@ fn hive_mcp_down_is_its_line_with_the_reason_and_never_changes_the_exit_status()
         assert_eq!(out.status.code(), Some(0), "{reason}");
     }
     let stand = Stand::new(Fake::Refused, engine_up(), qb_up());
-    let addr = closed_port();
+    let refused = Refused::new();
+    let addr = &refused.addr;
     stand.write_config_with(&[], &format!("[hive_mcp]\nlisten = \"{addr}\"\n"));
     let out = stand.run();
     assert!(
@@ -863,7 +880,8 @@ fn without_hive_mcp_listen_the_engine_url_of_the_hive_server_is_probed() {
         );
     }
     let stand = Stand::new(inbox_up(), engine_up(), qb_up());
-    let addr = closed_port();
+    let refused = Refused::new();
+    let addr = &refused.addr;
     stand.write_config_with(
         &[],
         &format!("[engine.mcp.hive]\nurl = \"http://{addr}/mcp\"\n"),
