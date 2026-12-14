@@ -2384,7 +2384,7 @@ fn a_garden_always_busy_fails_the_run_after_the_last_try_with_its_error() {
         usize::try_from(night::TRIES).unwrap()
     );
     assert_eq!(totals.repeated, u64::from(night::TRIES - 1));
-    assert!(rig.state.lock().unwrap().closed.is_empty());
+    assert_eq!(rig.state.lock().unwrap().closed, Vec::<String>::new());
     assert!(
         totals
             .line(&stop, 1.0)
