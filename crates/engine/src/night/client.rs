@@ -1,6 +1,6 @@
-//! The night's clients of the garden's C7 night methods and `propose`, and of the archive's C10
-//! `sync`, `health`, `list` and `forest_put`: HTTP/1.1 with JSON bodies over their Unix sockets, one request per connection, through
-//! the engine's gateway reader.
+//! The night's clients of the garden's C7 night methods, `propose` and `health`, and of the
+//! archive's C10 `sync`, `health`, `list` and `forest_put`: HTTP/1.1 with JSON bodies over their
+//! Unix sockets, one request per connection, through the engine's gateway reader.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -194,6 +194,17 @@ impl Garden {
     ) -> Result<c7::ForgetDoneResponse, Error> {
         let answer = self.0.call("forget_done", serde_json::to_vec(request))?;
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ForgetDoneResponse"))
+    }
+
+    /// C7 `health`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn health(&self) -> Result<c7::Health, Error> {
+        let answer = self
+            .0
+            .call("health", serde_json::to_vec(&c7::HealthRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a Health"))
     }
 }
 

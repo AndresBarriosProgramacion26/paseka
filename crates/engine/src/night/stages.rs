@@ -1,10 +1,10 @@
 //! One night run (ADR-0078 sections 2 to 6): stage b clears the forget queue, stage a sorts the
 //! seedbed, stage c has the archive pull the engine's dialogue and sorts the history of the
 //! configured archive sources into the garden and its session summaries into the forest
-//! (ADR-0079), all within the spend limit, stage d judges
-//! the new facts the garden hinted within a spend limit of its own (ADR-0096), and stage e judges
-//! the pairs of entities that may be one within another (ADR-0178); or, with `--dry-run`, the
-//! same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
+//! (ADR-0079), all within the spend limit, stage d waits for the hints of the facts this run
+//! proposed and judges the new facts the garden hinted within a spend limit of its own
+//! (ADR-0096), and stage e judges the pairs of entities that may be one within another
+//! (ADR-0178); or, with `--dry-run`, the same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
 
 mod merge;
 mod tally;
@@ -13,9 +13,10 @@ pub use merge::{Pass, PassTotals, merge_pass};
 pub use tally::{Reach, Skip, SourceCounts};
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -32,10 +33,10 @@ use crate::night::state::{self, Cursor, Report, Source};
 use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
-    EntityKind, ForgetDoneRequest, ForgetTakeRequest, JudgeStats, ProposalStatus, ProposeRequest,
-    ProposeResponse, ReconcileApplied, ReconcileDoneRequest, ReconcileItem, ReconcileJudged,
-    ReconcileTakeRequest, SeedRecord, SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest,
-    SourceKind,
+    DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
+    ProposalStatus, ProposeRequest, ProposeResponse, ReconcileApplied, ReconcileDoneRequest,
+    ReconcileItem, ReconcileJudged, ReconcileTakeRequest, SeedRecord, SeedbedDoneItem,
+    SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
 };
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer};
 use crate::zone;
@@ -53,6 +54,8 @@ pub const GIVE_UP_AFTER: u32 = 3;
 /// Most tries of one call to the garden, the archive or the gateway: the waits between them
 /// total at most 31 times [`Settings::retry_base`].
 pub const TRIES: u32 = 6;
+/// The interval of the `health` polls before stage d.
+const HINT_POLL: Duration = Duration::from_secs(1);
 
 /// A stage of the night.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +231,11 @@ pub struct Totals {
     /// Stage c's counts of every configured source, in configuration order; empty when stage c
     /// is not selected.
     pub sources: Vec<SourceCounts>,
+    /// Seconds stage d waited for the hints of the facts this run proposed.
+    pub hint_wait: f64,
+    /// The facts still waiting for hints when that wait ran out; `None` when it ended in time
+    /// or did not run.
+    pub hint_timeout: Option<u64>,
 }
 
 impl Totals {
@@ -290,6 +298,13 @@ impl Totals {
             line.push_str("; archive pull failed: ");
             line.push_str(why);
         }
+        if let Some(waiting) = self.hint_timeout {
+            let _ = write!(
+                line,
+                "; hint wait timed out after {:.0} s with {waiting} waiting",
+                self.hint_wait
+            );
+        }
         for source in &self.sources {
             line.push_str(&source.segment());
         }
@@ -346,6 +361,9 @@ impl Totals {
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
         total["sources"] = Value::Array(self.sources.iter().map(SourceCounts::json).collect());
+        total["hint_wait"] = self.hint_wait.into();
+        total["hint_wait_timed_out"] = self.hint_timeout.is_some().into();
+        total["hint_waiting"] = self.hint_timeout.unwrap_or(0).into();
         total
     }
 }
@@ -480,6 +498,9 @@ struct Night<'a> {
     apply: bool,
     /// The counts of a merge pass.
     pass_totals: PassTotals,
+    /// The garden's facts waiting for hints before this run proposed any; `None` when stage d
+    /// does not wait for hints.
+    hint_baseline: Option<u64>,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -549,6 +570,7 @@ impl<'a> Night<'a> {
             pass: None,
             apply: true,
             pass_totals: PassTotals::default(),
+            hint_baseline: None,
         }
     }
 }
@@ -566,6 +588,11 @@ impl Night<'_> {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
             }
+        }
+        if self.proposes_before_judge()
+            && let Err(e) = self.read_hint_baseline()
+        {
+            return Stop::Failed(e);
         }
         let mut failures = false;
         // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
@@ -616,6 +643,22 @@ impl Night<'_> {
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {
         append(self.report.as_mut(), value)
+    }
+
+    /// Whether this run may propose facts that stage d judges later in it.
+    fn proposes_before_judge(&self) -> bool {
+        let stages = &self.options.stages;
+        !self.options.dry_run
+            && stages.contains(&Stage::Judge)
+            && (stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History))
+    }
+
+    /// Reads the garden's count of facts waiting for hints before this run proposes any.
+    fn read_hint_baseline(&mut self) -> Result<(), Fail> {
+        let garden = self.garden()?;
+        let health = self.send(Repeat::Always, || garden.health())?;
+        self.hint_baseline = hint_waiting(&health)?;
+        Ok(())
     }
 
     /// The answer of `call` to the garden or the archive, sent again after a failure `repeat`
@@ -1082,6 +1125,7 @@ impl Night<'_> {
     /// last one carries what is left when the stage ends.
     fn judge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
+        self.await_hints(&garden)?;
         self.spender = Spender::Judge;
         self.judge_model = None;
         let stop = self.judge_walk(&garden);
@@ -1090,6 +1134,31 @@ impl Night<'_> {
         let stop = stop?;
         flushed?;
         Ok(stop)
+    }
+
+    /// Polls `health` every [`HINT_POLL`] until the garden has no more facts waiting for hints
+    /// than before this run proposed any, or [`Settings::hint_wait`] runs out; the facts still
+    /// waiting then are counted. No wait when this run accepted no fact.
+    fn await_hints(&mut self, garden: &Garden) -> Result<(), Fail> {
+        let Some(baseline) = self.hint_baseline else {
+            return Ok(());
+        };
+        if self.totals.accepted == 0 {
+            return Ok(());
+        }
+        let clock = Instant::now();
+        loop {
+            let health = self.send(Repeat::Always, || garden.health())?;
+            let left = hint_waiting(&health)?.map_or(0, |w| w.saturating_sub(baseline));
+            let spent = clock.elapsed();
+            let rest = self.settings.hint_wait.saturating_sub(spent);
+            if left == 0 || rest.is_zero() {
+                self.totals.hint_wait = spent.as_secs_f64();
+                self.totals.hint_timeout = (left > 0).then_some(left);
+                return Ok(());
+            }
+            std::thread::sleep(HINT_POLL.min(rest));
+        }
     }
 
     fn judge_walk(&mut self, garden: &Garden) -> Result<Stop, Fail> {
@@ -1710,6 +1779,19 @@ impl Night<'_> {
         self.print(Stage::History, &estimate)?;
         Ok(Stop::Done)
     }
+}
+
+/// The garden's facts waiting for hints; `None` while its dense side is `off`, since
+/// `reconcile_take` then hints every waiting fact lexically.
+fn hint_waiting(health: &Health) -> Result<Option<u64>, Fail> {
+    if health.dense == DenseState::Off {
+        return Ok(None);
+    }
+    health
+        .reconcile
+        .as_ref()
+        .map(|r| Some(r.waiting))
+        .ok_or_else(|| "garden: health has no reconcile counts".to_owned())
 }
 
 /// The skip reason of a tried part's messages: `None` when the part is done.

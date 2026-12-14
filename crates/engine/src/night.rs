@@ -144,6 +144,9 @@ pub const DEFAULT_MESSAGE_CHARS: usize = 3_000;
 pub const MESSAGE_CHARS_RANGE: (usize, usize) = (200, 16_384);
 /// Default [`Settings::retry_base`].
 pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
+/// Default [`Settings::hint_wait`]: the slowest embedder of ADR-0091, bge-m3 at about 15 ms per
+/// token, embeds about a thousand facts of 40 tokens in it.
+pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
 
 /// The settings of a run.
 #[derive(Debug, Clone)]
@@ -184,6 +187,8 @@ pub struct Settings {
     pub message_chars: usize,
     /// The wait before the first repeat of a call; each later wait doubles it.
     pub retry_base: Duration,
+    /// Longest wait before stage d for the hints of the facts this run proposed.
+    pub hint_wait: Duration,
 }
 
 impl Settings {
@@ -287,6 +292,7 @@ impl Settings {
             roles,
             message_chars,
             retry_base: DEFAULT_RETRY_BASE,
+            hint_wait: DEFAULT_HINT_WAIT,
         })
     }
 }
