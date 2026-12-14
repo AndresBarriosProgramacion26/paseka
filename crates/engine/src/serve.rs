@@ -265,7 +265,8 @@ pub struct Detaching {
 /// steers.
 #[derive(Debug, Default)]
 pub struct Detach {
-    seat: Mutex<Option<Seat>>,
+    seat: Mutex<Seating>,
+    seating: Condvar,
     detached: AtomicBool,
     card: Arc<OnceLock<String>>,
     progress: Arc<Progress>,
@@ -310,14 +311,24 @@ struct Seat {
     input: Vec<Message>,
 }
 
+/// Where a run is with its seat: not seated yet, seated, or past it for good.
+#[derive(Debug, Default)]
+enum Seating {
+    #[default]
+    Waiting,
+    Seated(Seat),
+    Over,
+}
+
 impl Detach {
     /// Lets the server detach the turn while the returned guard lives: it moves `home` to a
     /// background session and journals `input`, the turn's input, with the hand-off in the
-    /// session the turn started in. A runner holds the guard until it is about to return, so a
-    /// turn that never seated or whose work is over stays attached.
+    /// session the turn started in. A turn past its detach time detaches once seated; a runner
+    /// holds the guard until it is about to return, so a turn whose work is over stays attached.
     #[must_use = "the turn may detach only while the guard lives"]
     pub fn seat(&self, home: Home, input: Vec<Message>) -> Seated<'_> {
-        *self.seat.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seat { home, input });
+        *self.lock_seat() = Seating::Seated(Seat { home, input });
+        self.seating.notify_all();
         Seated(self)
     }
 
@@ -347,18 +358,31 @@ impl Detach {
         &self.background
     }
 
-    fn seated(&self) -> bool {
-        self.seat
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+    /// Waits without a timer until the runner seats the turn or its seat is over; whether the
+    /// turn is seated.
+    fn wait_seated(&self) -> bool {
+        let mut seat = self.lock_seat();
+        while matches!(*seat, Seating::Waiting) {
+            seat = self
+                .seating
+                .wait(seat)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        matches!(*seat, Seating::Seated(_))
     }
 
+    /// The seat, ending it for good.
     fn take(&self) -> Option<Seat> {
-        self.seat
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        let taken = std::mem::replace(&mut *self.lock_seat(), Seating::Over);
+        self.seating.notify_all();
+        match taken {
+            Seating::Seated(seat) => Some(seat),
+            Seating::Waiting | Seating::Over => None,
+        }
+    }
+
+    fn lock_seat(&self) -> MutexGuard<'_, Seating> {
+        self.seat.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -2768,8 +2792,8 @@ fn drive(
 
 /// Runs `input` under `interrupt` and `detach`, handing `interim` its interim texts; its ending,
 /// decided as its handle is finished, under the handle's lock: a turn an `interrupt` claimed first
-/// ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds. Its steers
-/// close as it returns, a steer it never took said in one stderr line.
+/// ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds. Its seat and
+/// steers close as it returns, a steer it never took said in one stderr line.
 fn run(
     shared: &Shared,
     input: &Input,
@@ -2780,6 +2804,7 @@ fn run(
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
         shared.runner.run(input, interrupt, detach, interim)
     }));
+    drop(detach.take());
     let untaken = detach.steers.close().len();
     if untaken > 0 {
         eprintln!("paseka-engine: {untaken} queued steers were not taken: the turn ended first");
@@ -2827,11 +2852,12 @@ fn watch(shared: &Arc<Shared>, (id, input): (&TurnId, &Input), detach: &Arc<Deta
 }
 
 /// Waits without polling until `deadline` or the end of turn `id`; a turn still running in its
-/// lane then, whose runner still holds its seat, is detached (ADR-0140 sections 2 and 4): its card
-/// is registered first, outside the lanes lock; a refused registration leaves the turn attached,
-/// said in one stderr line. Then [`commit`] detaches it under the lock, and a turn that ended, was
-/// interrupted or lost its seat meanwhile stays attached and its card is withdrawn. After a
-/// detach the cheap tier's title and description replace the first words on the card.
+/// lane then is detached once its runner seats it, unless its run is over first (ADR-0140
+/// sections 1, 2 and 4): its card is registered first, outside the lanes lock; a refused
+/// registration leaves the turn attached, said in one stderr line. Then [`commit`] detaches it
+/// under the lock, and a turn that ended, was interrupted or lost its seat meanwhile stays
+/// attached and its card is withdrawn. After a detach the cheap tier's title and description
+/// replace the first words on the card.
 fn detach_at(
     shared: &Arc<Shared>,
     (deadline, hand_off): (Instant, &str),
@@ -2863,7 +2889,7 @@ fn detach_at(
                 .0;
         }
     }
-    if !detach.seated() {
+    if !detach.wait_seated() {
         return;
     }
     let card = TurnCard::first_words(id, input);

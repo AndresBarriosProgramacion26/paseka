@@ -153,16 +153,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   holds running `lost`. Its tests are `tests/budget.rs` (half a second budget, a fake inbox).
 - The detach (`src/serve.rs` `detach_at`, ADR-0140 sections 1 to 3) is an owner-designed addition,
   not a port: in `serve`, a top-level owner turn still running `engine.detach_after` (30 s, 0 off)
-  after its start, whose runner still holds its seat (`Detach::seat`, held until the runner
-  returns) and that no `interrupt` claimed, goes on without being stopped. Under the lanes lock
-  `journal::Home::detach` moves its writes to a background child session and appends the request
-  and the fixed hand-off (`serve::hand_off`, by `engine.language`) to the owner session in one
-  transaction; its events end with `detached`; its later interims, reactions and answer reach no
-  stream, its ending only its `serve::DetachedTurn` record; the session's next queued turn starts
-  at once. Its hive card (ADR-0140 section 4) is registered before the detach commits through
-  `Runner::register_card` (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused
-  registration leaves the turn attached and a lost race withdraws the card
-  (`Runner::withdraw_card`); then `Runner::title_card` (route `small`) retitles it. C6
+  after its start, once its runner seats it (`Detach::seat`, held until the runner returns; a
+  runner that seats later detaches then) and when no `interrupt` claimed it, goes on without
+  being stopped. Under the lanes lock `journal::Home::detach` moves its writes to a background
+  child session and appends the request and the fixed hand-off (`serve::hand_off`, by
+  `engine.language`) to the owner session in one transaction; its events end with `detached`;
+  its later interims, reactions and answer reach no stream, its ending only its
+  `serve::DetachedTurn` record; the session's next queued turn starts at once. Its hive card
+  (ADR-0140 section 4) is registered before the detach commits through `Runner::register_card`
+  (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused registration leaves the
+  turn attached and a lost race withdraws the card (`Runner::withdraw_card`); then
+  `Runner::title_card` (route `small`) retitles it. C6
   `detached_turn`, `interrupt` with `turn`, `rerun_detached` and `answer_detached` (one more turn
   of an ended, not `lost`, detached turn with the owner's answer as its input, ADR-0140 section
   11) reach a detached turn by its id;

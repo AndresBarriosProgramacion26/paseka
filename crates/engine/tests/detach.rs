@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use c6_wire::{
     Engine, OWNER, command, config, ended, inject, interrupt, open_inbox, report, start, submit,
-    turn_events,
+    turn_events, until_over,
 };
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, error_event, gateway_error, last_user_texts, request,
@@ -1043,24 +1043,15 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     for _ in &turns {
         fake.release();
     }
-    let snapshot = || -> Vec<TurnState> {
-        turns
-            .iter()
-            .map(|(session, turn)| report(s, session, turn).state)
-            .collect()
-    };
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let states = snapshot();
-        if states.iter().all(|state| *state != TurnState::Running) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{states:?}");
-        std::thread::sleep(Duration::from_millis(10));
+    for (session, turn) in &turns {
+        until_over(s, session, turn);
     }
-    // One pass can read a turn ended before the last one ends and evicts it; once all ended,
-    // the eviction is done.
-    let states = snapshot();
+    // Read only once every turn is over: an early read can see a turn ended that a later end
+    // evicts.
+    let states: Vec<TurnState> = turns
+        .iter()
+        .map(|(session, turn)| report(s, session, turn).state)
+        .collect();
     let evicted: Vec<&String> = turns
         .iter()
         .zip(&states)
