@@ -318,15 +318,15 @@ pub(crate) fn object(text: &str) -> Result<Map<String, Value>, Malformed> {
 
 /// `prompt` with one more line naming `why` its answer broke the schema and asking again.
 pub(crate) fn retry_prompt(prompt: &str, why: Malformed) -> String {
-    let mut retry = prompt.to_owned();
-    if !retry.is_empty() && !retry.ends_with('\n') {
-        retry.push('\n');
-    }
-    retry.push_str(&format!(
-        "Your previous answer broke the output schema: {why}. Answer again with one JSON object \
-         in the schema of the system prompt and nothing else.\n"
-    ));
-    retry
+    let end = if prompt.is_empty() || prompt.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!(
+        "{prompt}{end}Your previous answer broke the output schema: {why}. Answer again with one \
+         JSON object in the schema of the system prompt and nothing else.\n"
+    )
 }
 
 /// `map` has only keys of `allowed`.

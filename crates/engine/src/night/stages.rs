@@ -268,7 +268,7 @@ impl Totals {
     }
 
     fn json(&self, stop: &Stop, seconds: f64) -> Value {
-        json!({
+        let mut total = json!({
             "type": "total",
             "stop": stop.word(),
             "error": match stop { Stop::Failed(why) => Some(why.as_str()), _ => None },
@@ -279,7 +279,6 @@ impl Totals {
             "refused": self.refused,
             "duplicate": self.duplicate,
             "malformed": self.malformed,
-            "dropped": self.dropped,
             "screened_assistant": self.screened_assistant,
             "screened_outsider": self.screened_outsider,
             "left": self.left,
@@ -311,7 +310,10 @@ impl Totals {
             "merge_usd": self.merge_usd,
             "seconds": seconds,
             "merge_timeouts": self.merge_timeouts,
-        })
+        });
+        // One more key in the macro passes its default recursion limit.
+        total["dropped"] = self.dropped.into();
+        total
     }
 }
 
