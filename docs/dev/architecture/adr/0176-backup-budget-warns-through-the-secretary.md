@@ -85,6 +85,11 @@ acks the event `silent` and leaves it in the session's history.
    The reference agent has no backup, so the kind and its policy are additions of this product,
    as the evening summary (ADR-0139) and the goal nudge (ADR-0143) are.
 
+   The core's `unit_failed` (ADR-0097 section 6) is a second producer of this pattern: a kind of
+   its own signed with the same producer key, published by `paseka-inbox unit-failed` through the
+   plugin host's publisher `inbox::publish_event`, and a policy of its own that first lets the
+   agent look into the failure and fix it, then, when it could not, says it once in the next reply.
+
 6. **Dependency.** `paseka-backup` adds `hmac`, which the workspace already holds for the core and
    the garden. The client is a synchronous `UnixStream` request with no new crate, as the garden's
    is.
