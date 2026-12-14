@@ -28,8 +28,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 
 use crate::decisions::{DecisionKind, forget_payload, merge_payload, owner_asked, record};
@@ -42,10 +45,11 @@ use crate::model::{
 use crate::wire::c7;
 use crate::{morph, translit};
 
-/// Page cache of 256 KiB, no memory map and temporary tables on disk for every file
-/// connection: the daemon keeps two of them inside the 4 MiB peak RSS of ADR-0047 section 7.
+/// Page cache of 128 KiB, no memory map and temporary tables on disk for every file
+/// connection: the daemon keeps three of them, its writer and two readers, inside the 4 MiB peak
+/// RSS of ADR-0047 section 7.
 const MEMORY_BOUND: &str =
-    "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
+    "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
 /// `SCHEMA_19`, `SCHEMA_20`, then `SCHEMA_21`. A store of [`ALPHA9_VERSION`],
@@ -760,6 +764,43 @@ pub struct Store {
 /// The fixed id of the owner's entity, which [`Store::keep_owner`] writes.
 pub const OWNER: &str = "owner";
 
+/// The one read-write connection of a process to a store file (ADR-0108): the daemon's server
+/// and worker write through it, each holding it for one operation, and read through their own
+/// [`Writer::reader`] connections.
+#[derive(Clone, Debug)]
+pub struct Writer(Arc<Mutex<Store>>);
+
+impl Writer {
+    /// The writer over `store`, opened by [`Store::open`].
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    /// The store, held until the guard drops. A holder that panicked left its unit of work
+    /// rolled back, so the store is handed on as it is.
+    pub fn lock(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new read-only connection to the writer's file ([`Store::open_read_only`]), with the
+    /// writer's TTL table and owner.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] for a store in memory, which has no file to read beside it, and
+    /// those of [`Store::open_read_only`].
+    pub fn reader(&self) -> Result<Store, StoreError> {
+        let store = self.lock();
+        let Some(file) = store.conn.path().filter(|p| !p.is_empty()) else {
+            return invalid("a store in memory has no file to read beside its writer");
+        };
+        let mut reader = Store::open_read_only(Path::new(file))?;
+        reader.ttl = store.ttl.clone();
+        reader.owner = store.owner;
+        Ok(reader)
+    }
+}
+
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store").finish_non_exhaustive()
@@ -1092,15 +1133,45 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// SQLite errors, or [`StoreError::Invalid`] for a store of another schema version than
-    /// [`SCHEMA_VERSION`].
+    /// SQLite errors, or [`StoreError::Invalid`] for a journal mode SQLite did not set to WAL or
+    /// a store of another schema version than [`SCHEMA_VERSION`].
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
-        )?;
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return invalid(format!("journal mode {mode}, not wal"));
+        }
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
         conn.execute_batch(MEMORY_BOUND)?;
         Self::init(conn)
+    }
+
+    /// Opens the existing store at `path` read-only, for reads beside its writer: no migration
+    /// and no write lock, so in WAL it neither blocks a write nor waits for one. Every write
+    /// through it fails.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, as for a missing file, or [`StoreError::Invalid`] for a store of another
+    /// schema version than [`SCHEMA_VERSION`].
+    pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        conn.execute_batch(MEMORY_BOUND)?;
+        let have = user_version(&conn)?;
+        if have != SCHEMA_VERSION {
+            return invalid(format!(
+                "schema version {have}, not {SCHEMA_VERSION}: the writer opens the store first"
+            ));
+        }
+        Ok(Self {
+            conn,
+            ttl: TtlTable::default(),
+            owner: false,
+        })
     }
 
     /// Opens a fresh in-memory database.
