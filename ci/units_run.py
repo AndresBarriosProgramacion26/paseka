@@ -34,8 +34,8 @@ inbox with no uncertain event must end with ``Result=success`` and send nothing 
 ``paseka-backup.service``, started by hand twice while a ``backup.env`` refuses every command,
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` event of the unit
-in the owner inbox with that ``Result``, the host and a journal, which the agent (the fake qb
-answering ``NO_REPLY_DONE``) settles ``done``, and send nothing; with ``paseka-inbox.service``
+in the owner inbox with that ``Result``, the host and a journal, and send nothing; with
+``paseka-inbox.service``
 stopped, after a ``reset-failed``, the next failed run's alert must send one ``sendMessage`` to the
 owner naming the unit and the inbox that did not take the event, and, while the fake Bot API also
 refuses ``sendMessage``, the run after must leave the alert ``failed`` with ``Result=exit-code`` and
@@ -49,13 +49,13 @@ release of ``deploy/litestream.toml`` in ``~/.local/bin``: with the properties o
 that section it starts, stays active without a restart, and a row committed to the database is in
 the output of ``paseka-backup replica-restore`` within a few sync intervals. Its ``OnFailure=`` is
 ``paseka-alert@paseka-backup-replicate.service``; with the database out of WAL mode it ends failed
-at its start limit and that alert leaves one settled ``unit_failed`` event of the unit with its
+at its start limit and that alert leaves one ``unit_failed`` event of the unit with its
 ``Result``. Before that,
 ``paseka-backup-replica-watch.service`` and ``paseka-backup-replica-check.service`` must name their
 own ``paseka-alert@`` instance in ``OnFailure=``; the watch, started by hand, must succeed and send
 nothing while the replicate unit is active and in sync; with that unit stopped the second watch in
 a row must end ``Result=exit-code`` with the stopped unit as its cause in its journal and one
-settled ``unit_failed`` event of the watch, and a third must succeed and add none; once the
+``unit_failed`` event of the watch, and a third must succeed and add none; once the
 replicate unit runs again a watch must succeed with its episode-ended line. The check must restore
 and check the database with one line and remove the copy, and ``replica-restore`` at a time after
 the replica's last segment must restore the latest position through the real Litestream's no-match
@@ -258,10 +258,6 @@ JOURNAL_TIMEOUT = 10.0
 ALERT_TIMEOUT = 30.0
 # How long a failed alert must stay as it ended: no second run within it.
 ALERT_HOLD_SECONDS = 2.0
-# From an alert's end to its `unit_failed` event settled: the inbox's tick, a turn, the channel.
-DELIVER_TIMEOUT = 60.0
-# The agent's answer to an event that needs no message to the owner (ADR-0036 section 6).
-NO_REPLY = "NO_REPLY_DONE"
 # The direct notice's line saying the owner inbox did not take the event (ADR-0097 section 6).
 INBOX_DOWN_LINE = "The owner inbox could not take its event."
 
@@ -269,15 +265,13 @@ INBOX_DOWN_LINE = "The owner inbox could not take its event."
 class FakeQb:
     """The fake qb gateway on ``path``, a socket in a directory of its own as the gateway's: it
     answers each `POST /v1/model/turn` with the next stream of ``replies`` while there is one,
-    else holds it unanswered, or ends it `end` with one text while ``answer`` is set, or with
-    ``NO_REPLY`` while ``silent`` is set."""
+    else holds it unanswered, or ends it `end` with one text while ``answer`` is set."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.held: list[socket.socket] = []
         self.turn = threading.Event()
         self.answer = False
-        self.silent = False
         self.replies: list[bytes] = []
         self.listener: socket.socket | None = None
 
@@ -324,10 +318,9 @@ def serve_qb(listener: socket.socket, qb: FakeQb) -> None:
             with conn:
                 conn.sendall(qb.replies.pop(0))
             continue
-        if target == "POST /v1/model/turn" and (qb.answer or qb.silent):
-            text = NO_REPLY if qb.silent else QB_TEXT
+        if target == "POST /v1/model/turn" and qb.answer:
             with conn:
-                conn.sendall(turn_stream({"type": "text_delta", "text": text}, "end", 1))
+                conn.sendall(turn_stream({"type": "text_delta", "text": QB_TEXT}, "end", 1))
             continue
         if target == "POST /v1/model/turn":
             qb.held.append(conn)
@@ -1792,20 +1785,6 @@ def alert_ended(
         ) from None
 
 
-class Silent:
-    """While entered, the fake qb answers each turn ``NO_REPLY``, as the agent answers a
-    `unit_failed` event it needs not tell the owner about."""
-
-    def __init__(self, qb: FakeQb) -> None:
-        self.qb = qb
-
-    def __enter__(self) -> None:
-        self.qb.silent = True
-
-    def __exit__(self, *_: object) -> None:
-        self.qb.silent = False
-
-
 def unit_events(values: dict[str, str | int | bool], unit: str) -> list[tuple[str, dict, str]]:
     """The `unit_failed` events of ``unit`` in the owner inbox's store: id, payload and status."""
     db = Path(str(values["inbox.root"])) / "events.sqlite3"
@@ -1822,46 +1801,36 @@ def unit_events(values: dict[str, str | int | bool], unit: str) -> list[tuple[st
     return found
 
 
-def settled_event(values: dict[str, str | int | bool], unit: str, result: str) -> tuple[str, str]:
-    """The id and the journal of the one `unit_failed` event of ``unit`` once the agent settled
-    it `done` within ``DELIVER_TIMEOUT``; a failure unless it names ``result``, this host and a
-    journal."""
-    def settled() -> list[list[tuple[str, dict, str]]]:
-        events = unit_events(values, unit)
-        return [events] if events and all(e[2] in ("done", "uncertain") for e in events) else []
-
-    try:
-        events = poll(f"settled unit_failed event of {unit}", DELIVER_TIMEOUT, settled)[0]
-    except Failure as e:
-        raise Failure(f"{e}: {unit_events(values, unit)}") from None
+def stored_event(values: dict[str, str | int | bool], unit: str, result: str) -> tuple[str, str]:
+    """The id and the status of the one `unit_failed` event of ``unit`` in the owner inbox; a
+    failure unless there is exactly one and it names ``result``, this host and a journal."""
+    events = unit_events(values, unit)
     if len(events) != 1:
         raise Failure(f"{len(events)} unit_failed events of {unit}: {events}")
     eid, payload, status = events[0]
     want = {"unit": unit, "host": os.uname().nodename, "result": result}
-    if status != "done" or {k: payload[k] for k in want} != want or not payload["journal"]:
+    if {k: payload[k] for k in want} != want or not payload["journal"]:
         raise Failure(f"unit_failed event {eid} {status}: {payload}, want {want} and a journal")
-    return eid, payload["journal"]
+    return eid, status
 
 
-def backup_alert(api: FakeBotApi, qb: FakeQb, values: dict[str, str | int | bool]) -> str:
+def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     """`paseka-backup.service` started twice while a `backup.env` refuses every command, with no
     `reset-failed` between, fails twice; the alert its `OnFailure=` starts ends with success after
     each run, and the owner inbox holds one `unit_failed` event of the unit with `Result`
-    `exit-code` and its journal, the same after both runs, which the agent settles `done`; nothing
-    goes to the owner."""
+    `exit-code`, the host and its journal, the same after both runs; nothing goes to the owner.
+    The owner session has no journaled turn here, so the inbox keeps the event for the agent."""
     before = len(api.sent)
-    ids = []
-    with Silent(qb):
-        for _ in (1, 2):
-            cursor = journal_cursor()
-            backup_fails()
-            alert_ended(BACKUP, ALERT, True, api, cursor, ALERT_TIMEOUT)
-            eid, journal_tail = settled_event(values, BACKUP, "exit-code")
-            ids.append(eid)
-    if ids[0] != ids[1] or api.sent[before:]:
-        raise Failure(f"{ALERT} published {ids}; the Bot API got {api.sent[before:]}")
-    return (f"{BACKUP} failed twice in a row; {ALERT} succeeded each time; one event {ids[0]} "
-            f"settled done, its journal ending {journal_tail.splitlines()[-1]!r}; nothing sent")
+    found = []
+    for _ in (1, 2):
+        cursor = journal_cursor()
+        backup_fails()
+        alert_ended(BACKUP, ALERT, True, api, cursor, ALERT_TIMEOUT)
+        found.append(stored_event(values, BACKUP, "exit-code"))
+    if found[0][0] != found[1][0] or api.sent[before:]:
+        raise Failure(f"{ALERT} published {found}; the Bot API got {api.sent[before:]}")
+    return (f"{BACKUP} failed twice in a row; {ALERT} succeeded each time; one event "
+            f"{found[1][0]}, {found[1][1]}; nothing sent")
 
 
 def backup_alert_fallback(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
@@ -2120,19 +2089,17 @@ def watch_in_sync(api: FakeBotApi) -> str:
     return f"{REPLICA_WATCH} success, nothing sent: {line!r}"
 
 
-def watch_episode(api: FakeBotApi, qb: FakeQb, values: dict[str, str | int | bool]) -> str:
+def watch_episode(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     """With the replicate unit stopped, the first watch succeeds, the second exits 1, its journal
     naming the stopped replicate unit as the cause, and its alert puts one `unit_failed` event of
-    the watch into the owner inbox, which the agent settles `done`; a third run adds none and
-    nothing goes to the owner."""
+    the watch into the owner inbox; a third run adds none and nothing goes to the owner."""
     alert = REPLICA_ALERTS[REPLICA_WATCH]
     systemctl("stop", REPLICATE)
     before = len(api.sent)
-    with Silent(qb):
-        oneshot(REPLICA_WATCH, ok=True)
-        cursor = oneshot(REPLICA_WATCH, ok=False)
-        alert_ended(REPLICA_WATCH, alert, True, api, cursor, ALERT_TIMEOUT)
-        eid, _ = settled_event(values, REPLICA_WATCH, "exit-code")
+    oneshot(REPLICA_WATCH, ok=True)
+    cursor = oneshot(REPLICA_WATCH, ok=False)
+    alert_ended(REPLICA_WATCH, alert, True, api, cursor, ALERT_TIMEOUT)
+    eid, _ = stored_event(values, REPLICA_WATCH, "exit-code")
     cause = f"paseka-backup: replica-watch: {REPLICATE} is inactive, not active"
     caused = printed_line(cursor, cause, REPLICA_WATCH)
     oneshot(REPLICA_WATCH, ok=True)
@@ -2140,8 +2107,8 @@ def watch_episode(api: FakeBotApi, qb: FakeQb, values: dict[str, str | int | boo
     events = unit_events(values, REPLICA_WATCH)
     if len(events) != 1 or api.sent[before:]:
         raise Failure(f"three bad watches left events {events}; the Bot API got {api.sent[before:]}")
-    return (f"{REPLICATE} stopped: three watches, one event {eid} settled done, nothing sent; the "
-            f"journal: {caused[-1]!r}")
+    return (f"{REPLICATE} stopped: three watches, one event {eid}, nothing sent; the journal: "
+            f"{caused[-1]!r}")
 
 
 def watch_ended(api: FakeBotApi) -> str:
@@ -2190,12 +2157,12 @@ def replica_restore_after_end(replication: Replication) -> str:
     return f"{want[0]!r}, then {want[1]!r}"
 
 
-def replicate_alert(replication: Replication, api: FakeBotApi, qb: FakeQb,
+def replicate_alert(replication: Replication, api: FakeBotApi,
                     values: dict[str, str | int | bool]) -> str:
     """With the database out of WAL mode `paseka-backup replicate` refuses it; the unit's restarts
     end failed at its start limit and `REPLICATE_ALERT`, which its `OnFailure=` names, puts one
-    `unit_failed` event of the unit with its `Result` into the owner inbox, which the agent
-    settles `done`; nothing goes to the owner."""
+    `unit_failed` event of the unit with `Result` `exit-code`, its last run's, into the owner
+    inbox; nothing goes to the owner."""
     deps = show(REPLICATE, "OnFailure")["OnFailure"]
     if deps != REPLICATE_ALERT:
         raise Failure(f"{REPLICATE} has OnFailure={deps}, not {REPLICATE_ALERT}")
@@ -2206,12 +2173,10 @@ def replicate_alert(replication: Replication, api: FakeBotApi, qb: FakeQb,
     before = len(api.sent)
     since = int(time.time())
     cursor = journal_cursor()
-    with Silent(qb):
-        systemctl("start", REPLICATE)
-        alert_ended(REPLICATE, REPLICATE_ALERT, True, api, cursor,
-                    REPLICA_FAIL_TIMEOUT + ALERT_TIMEOUT)
-        state = show(REPLICATE, "ActiveState", "Result", "NRestarts")
-        eid, _ = settled_event(values, REPLICATE, state["Result"])
+    systemctl("start", REPLICATE)
+    alert_ended(REPLICATE, REPLICATE_ALERT, True, api, cursor, REPLICA_FAIL_TIMEOUT + ALERT_TIMEOUT)
+    state = show(REPLICATE, "ActiveState", "Result", "NRestarts")
+    eid, _ = stored_event(values, REPLICATE, "exit-code")
     time.sleep(ALERT_HOLD_SECONDS)
     if state["ActiveState"] != "failed" or len(unit_events(values, REPLICATE)) != 1:
         raise Failure(f"{REPLICATE} ended {state}; events {unit_events(values, REPLICATE)}")
@@ -2221,7 +2186,7 @@ def replicate_alert(replication: Replication, api: FakeBotApi, qb: FakeQb,
     if not refused:
         raise Failure(f"no refusal of the non-WAL database in the journal of {REPLICATE}")
     return (f"{REPLICATE} ended {state} after {refused[-1]!r}; {REPLICATE_ALERT} published one "
-            f"event {eid}, settled done; nothing sent")
+            f"event {eid}; nothing sent")
 
 
 def watchdog_hive(dirs: dict[str, Path]) -> Path:
@@ -2415,7 +2380,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         try:
             alerted = notices.check(
                 starts, f"{mode} {BACKUP} failed twice: one inbox event",
-                lambda: backup_alert(api, fake_qb, values),
+                lambda: backup_alert(api, values),
             )
             passed &= alerted
             if alerted:
@@ -2460,7 +2425,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                     )
                     passed &= notices.check(
                         starts, f"{mode} {REPLICA_WATCH} episode: one inbox event",
-                        lambda: watch_episode(api, fake_qb, values),
+                        lambda: watch_episode(api, values),
                     )
                     passed &= notices.check(
                         starts, f"{mode} {REPLICA_WATCH} episode ended",
@@ -2476,7 +2441,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                     )
                 passed &= notices.check(
                     starts, f"{mode} {REPLICATE} failed: one inbox event",
-                    lambda: replicate_alert(replication, api, fake_qb, values),
+                    lambda: replicate_alert(replication, api, values),
                 )
             else:
                 passed = False
