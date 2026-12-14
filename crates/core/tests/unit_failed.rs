@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::inbox::{inbox_down, inbox_event, serve_inbox};
-use common::{Scratch, text};
+use common::{Scratch, refusal, text};
 use paseka_core::inbox::Inbox;
 use paseka_core::prompt::model_text;
 use paseka_core::unit_failed::{JOURNAL_BYTES, JOURNAL_LINES, event_id, tail};
@@ -120,15 +120,6 @@ fn published(out: &Output) -> String {
     let id = stdout.strip_suffix('\n').expect("one line");
     assert_eq!(id.matches('\n').count(), 0, "{stdout}");
     id.to_owned()
-}
-
-/// The one stderr line of a run that exited `code` and printed nothing on stdout.
-fn refusal(out: &Output, code: i32) -> String {
-    let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(code), "{stderr}");
-    assert_eq!(text(&out.stdout), "");
-    assert_eq!(stderr.matches('\n').count(), 1, "{stderr}");
-    stderr
 }
 
 /// Lines `<prefix> 1` to `<prefix> <count>`, each ending in a newline.
