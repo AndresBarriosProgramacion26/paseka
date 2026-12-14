@@ -17,7 +17,8 @@
 //! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
 //! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
 //! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
-//! the summary line and the `total` line, an empty source and one a session limit left unreached.
+//! the summary line and the `total` line, an empty source and one a session limit left unreached;
+//! and stage d's bounded wait for the hints of the facts the run proposed.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -49,6 +50,19 @@ struct Seed {
     done: Option<Vec<c7::ProposeRequest>>,
 }
 
+/// The fake garden's dense side.
+#[derive(Clone, Copy, Default)]
+enum Hinting {
+    /// `off`: the take hints every fact the edge accepts.
+    #[default]
+    Off,
+    /// `ready`: the facts the edge accepts wait for their hints through this many more polls of
+    /// `health`.
+    After(u32),
+    /// `ready`, never hinting the facts the edge accepts.
+    Never,
+}
+
 #[derive(Default)]
 struct GardenState {
     seeds: Vec<Seed>,
@@ -69,6 +83,14 @@ struct GardenState {
     merge_outcomes: VecDeque<&'static str>,
     /// Every `merge_done` request.
     merges: Vec<c7::MergeDoneRequest>,
+    /// How the facts the edge accepts get their hints.
+    hinting: Hinting,
+    /// Facts of earlier runs that wait for hints and never get them in a run.
+    earlier_waiting: u64,
+    /// What the facts the next `seedbed_done` accepts become for the judge once hinted.
+    incoming: Vec<c7::ReconcileItem>,
+    /// The facts the edge accepted that wait for their hints.
+    unhinted: Vec<c7::ReconcileItem>,
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -134,6 +156,14 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
                     .map(|(n, c)| edge(c, n))
                     .collect();
                 seed.done.get_or_insert(candidates);
+                if outcomes.iter().any(|o| o["status"] == "accepted") {
+                    let arrived = std::mem::take(&mut state.incoming);
+                    let hinting = state.hinting;
+                    match hinting {
+                        Hinting::Off => state.hinted.extend(arrived),
+                        Hinting::After(_) | Hinting::Never => state.unhinted.extend(arrived),
+                    }
+                }
                 items.push(json!({"ref": item.r#ref, "outcomes": outcomes}));
             }
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
@@ -210,6 +240,7 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         }),
     );
     merge_responders(&fake, state);
+    health_responder(&fake, state);
     let s = Arc::clone(state);
     fake.respond(
         "POST /v1/forget_take",
@@ -298,6 +329,44 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
             }
             state.merges.push(done);
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
+        }),
+    );
+}
+
+/// `health` with the facts waiting for hints, hinting those of `Hinting::After` once its polls
+/// are spent.
+fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/health",
+        Box::new(move |_| {
+            let mut state = s.lock().unwrap();
+            let hinting = state.hinting;
+            if let Hinting::After(polls) = hinting
+                && !state.unhinted.is_empty()
+            {
+                if polls == 0 {
+                    let ready = std::mem::take(&mut state.unhinted);
+                    state.hinted.extend(ready);
+                } else {
+                    state.hinting = Hinting::After(polls - 1);
+                }
+            }
+            let dense = match state.hinting {
+                Hinting::Off => "off",
+                Hinting::After(_) | Hinting::Never => "ready",
+            };
+            let none = json!({"duplicate": 0, "supersedes": 0, "contradiction": 0});
+            let reconcile = json!({"waiting": state.earlier_waiting + state.unhinted.len() as u64,
+                "hinted": state.hinted.len(), "hinted_dense": 0, "hinted_lexical": 0,
+                "without_hints": 0, "hints_offered": 0, "judged": 0, "judged_lexical": 0,
+                "verdicts": none, "compatible": 0, "applied": none, "stale": 0,
+                "not_applied": 0, "undone": none, "judge_calls": 0, "judge_failures": 0,
+                "judge_timeouts": 0, "judge_tokens_in": 0, "judge_tokens_out": 0,
+                "latency": []});
+            let answer = json!({"version": "paseka-garden 0.0.0", "dense": dense,
+                "failed_proposes": 0, "unpublished_misses": 0, "reconcile": reconcile});
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
 }
@@ -463,6 +532,7 @@ impl Rig {
             roles: vec!["user".to_owned(), "assistant".to_owned()],
             message_chars: 3_000,
             retry_base: Duration::from_millis(1),
+            hint_wait: Duration::from_secs(10),
         }
     }
 
@@ -1860,6 +1930,149 @@ fn the_judge_has_a_budget_of_its_own() {
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!((rig.turns(), totals.judged), (0, 0));
     assert_eq!(rig.state.lock().unwrap().hinted.len(), 3);
+}
+
+/// The prompt of every model turn, in order.
+fn prompts(rig: &Rig) -> Vec<String> {
+    rig.gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| {
+            let turn: Value = serde_json::from_slice(&r.body).unwrap();
+            turn["messages"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Stages a and d under `hint_wait` on a garden hinting as `hinting` says, where four facts of
+/// earlier runs wait for hints and the one seedbed record gives an accepted fact; once hinted,
+/// the facts of `three_hinted` wait for the judge.
+fn hinting_run(hinting: Hinting, hint_wait: Duration) -> (Rig, night::Totals, Vec<Value>) {
+    let seeded = json!({"records": [{"ref": "seed:1", "candidates": [{"entity": "Ada Example",
+        "kind": "person", "fact": "Ada Example keeps a dog named Biscuit.", "confidence": 0.9,
+        "about": "person"}]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn(&seeded, 500, 50), turn(&judge_answer(), 1_200, 90)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Ada has a dog called Biscuit.", "c8:1");
+    three_hinted(&rig);
+    {
+        let mut state = rig.state.lock().unwrap();
+        state.incoming = std::mem::take(&mut state.hinted);
+        state.hinting = hinting;
+        state.earlier_waiting = 4;
+    }
+    let settings = Settings {
+        hint_wait,
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    (rig, totals, report(path.as_ref().unwrap()))
+}
+
+/// Stage d waits until the facts the run proposed have their hints, so a garden that hints them
+/// after two polls gives the same model turns as one that hints them at once; the facts of
+/// earlier runs still waiting do not hold the wait, and a garden whose dense side is `off` is
+/// not polled. Without the wait the judge takes nothing.
+#[test]
+fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
+    let (at_once, totals, _) = hinting_run(Hinting::After(0), Duration::from_secs(10));
+    assert_eq!(
+        prompts(&at_once).len(),
+        2,
+        "one extraction and one judge call"
+    );
+    assert_eq!(totals.judged, 3);
+    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 2);
+
+    let (slow, totals, lines) = hinting_run(Hinting::After(2), Duration::from_secs(10));
+    assert_eq!(prompts(&slow), prompts(&at_once));
+    assert_eq!(
+        sent(&slow.garden, "POST /v1/health"),
+        4,
+        "the baseline, two polls with the run's fact waiting, one without"
+    );
+    assert_eq!((totals.judged, totals.hint_timeout), (3, None));
+    assert!(totals.hint_wait >= 2.0, "two poll intervals");
+    assert!(!totals.line(&Stop::Done, 1.0).contains("hint"));
+    let total = lines.last().unwrap();
+    assert_eq!(
+        (&total["hint_wait_timed_out"], &total["hint_waiting"]),
+        (&json!(false), &json!(0))
+    );
+    assert!(total["hint_wait"].as_f64().unwrap() >= 2.0);
+
+    let (off, totals, _) = hinting_run(Hinting::Off, Duration::from_secs(10));
+    assert_eq!(prompts(&off), prompts(&at_once));
+    assert_eq!(totals.judged, 3);
+    assert_eq!(sent(&off.garden, "POST /v1/health"), 1, "the baseline only");
+
+    let (unwaited, totals, _) = hinting_run(Hinting::After(2), Duration::ZERO);
+    assert_eq!(prompts(&unwaited).len(), 1, "no judge call");
+    assert_eq!((totals.judged, totals.hint_timeout), (0, Some(3)));
+}
+
+/// A garden that never hints the run's fact holds stage d up to `hint_wait`; the judge then
+/// takes what the garden hinted, and the summary line and the total name the timed-out wait and
+/// the facts still waiting.
+#[test]
+fn a_garden_that_never_hints_holds_stage_d_up_to_the_bound_and_the_timeout_is_named() {
+    let seeded = json!({"records": [{"ref": "seed:1", "candidates": [{"entity": "Cat Example",
+        "kind": "person", "fact": "Cat Example plays the cello.", "confidence": 0.9,
+        "about": "person"}]}]})
+    .to_string();
+    let rig = Rig::new(
+        vec![turn(&seeded, 500, 50), turn(&judge_answer(), 1_200, 90)],
+        Vec::new(),
+    );
+    seed(&rig.state, "Cat plays the cello.", "c8:1");
+    three_hinted(&rig);
+    hinted(
+        &rig.state,
+        "cat",
+        ("f12", "Cat plays the cello."),
+        &[("f4", "Cat plays the violin.")],
+    );
+    {
+        let mut state = rig.state.lock().unwrap();
+        let new = state.hinted.pop().unwrap();
+        state.incoming = vec![new];
+        state.hinting = Hinting::Never;
+        state.earlier_waiting = 4;
+    }
+    let settings = Settings {
+        hint_wait: Duration::from_millis(300),
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert!(totals.hint_wait >= 0.3, "waited up to the bound");
+    assert_eq!(totals.hint_timeout, Some(1));
+    assert_eq!(
+        sent(&rig.garden, "POST /v1/health"),
+        3,
+        "the baseline, a poll at the start and one when the bound runs out"
+    );
+    assert_eq!(rig.turns(), 2);
+    assert_eq!(totals.judged, 3, "the facts the garden hinted are judged");
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; hint wait timed out after ") && line.ends_with(" s with 1 waiting"),
+        "{line}"
+    );
+    let lines = report(path.as_ref().unwrap());
+    let total = lines.last().unwrap();
+    assert_eq!(
+        (&total["hint_wait_timed_out"], &total["hint_waiting"]),
+        (&json!(true), &json!(1))
+    );
 }
 
 #[test]
