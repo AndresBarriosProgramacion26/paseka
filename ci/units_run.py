@@ -31,6 +31,7 @@ runs without the embedder, its model or ONNX Runtime and must answer C7 `health`
 end with ``Result=success`` and a run report without a model call (ADR-0078).
 ``paseka-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
+Then the inbox's ``ENABLED`` is removed, so the alerts' events below stay pending.
 ``paseka-backup.service``, started by hand twice while a ``backup.env`` refuses every command,
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` event of the unit
@@ -2382,6 +2383,9 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                 starts, f"{mode} {UNCERTAIN} once", lambda: uncertain_once(api),
             )
         passed &= notices.check(starts, f"{mode} {WATCHDOG} twice", lambda: watchdog_twice(dirs))
+        # The alerts' events must stay pending: once a turn of the owner session is journaled the
+        # inbox would deliver them, and the fake qb holds each turn into the engine's stop.
+        (Path(str(values["inbox.root"])) / "ENABLED").unlink()
         backup_env = dirs["config"] / "backup.env"
         backup_env.write_text("SYNTHETIC_REFUSED=1\n", encoding="utf-8")
         # The empty repository and cache directories the unit makes before its refused command;
