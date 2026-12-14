@@ -13,7 +13,9 @@
 //! and the merge judge of stage e (ADR-0178): pairs of entities from `merge_take` in calls of
 //! `MERGE_BATCH` into `merge_done`, the garden's outcomes counted, a malformed answer leaving its
 //! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
-//! pass over stage e's walk with its report of every pair, judging only or applying.
+//! pass over stage e's walk with its report of every pair, judging only or applying; and a call
+//! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
+//! applies nothing twice.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -432,6 +434,7 @@ impl Rig {
             separator: "/".to_owned(),
             roles: vec!["user".to_owned(), "assistant".to_owned()],
             message_chars: 3_000,
+            retry_base: Duration::from_millis(1),
         }
     }
 
@@ -2312,4 +2315,152 @@ fn a_merge_pass_ends_with_spend_limit_when_its_budget_is_spent() {
     assert_eq!(lines.len(), batch);
     assert_eq!(total["stop"], "spend_limit");
     assert!(printed.starts_with("paseka-engine merge-pass: spend_limit"));
+}
+
+/// The C7 answer of a busy or locked store.
+fn busy() -> Vec<u8> {
+    json_bytes(503, br#"{"code":"busy","message":"database is locked"}"#)
+}
+
+/// How many requests of `target` `fake` received.
+fn sent(fake: &FakeGateway, target: &str) -> usize {
+    fake.requests()
+        .iter()
+        .filter(|r| r.target() == target)
+        .count()
+}
+
+#[test]
+fn a_propose_answered_busy_twice_is_sent_again_and_each_fact_is_proposed_once() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    rig.garden.answer_once("POST /v1/propose", busy());
+    rig.garden.answer_once("POST /v1/propose", busy());
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let facts: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .proposed
+        .iter()
+        .map(|p| p.fact.clone())
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            "Ada Example lives in Town 1.",
+            "Ada Example lives in Town 2.",
+            "Ada Example lives in Town 3."
+        ]
+    );
+    assert_eq!(sent(&rig.garden, "POST /v1/propose"), 5);
+    assert_eq!(
+        (totals.sessions, totals.accepted, totals.repeated),
+        (3, 3, 2)
+    );
+    assert!(totals.line(&stop, 1.0).contains(" repeated 2 in 1 s"));
+    let lines = report(path.as_ref().unwrap());
+    assert_eq!(lines.last().unwrap()["repeated"], 2);
+}
+
+#[test]
+fn a_garden_always_busy_fails_the_run_after_the_last_try_with_its_error() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    rig.state.lock().unwrap().queue = vec![(1, "f-1".to_owned(), false)];
+    for _ in 0..=night::TRIES {
+        rig.garden.answer_once("POST /v1/forget_take", busy());
+    }
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Forget], None);
+    let why = format!(
+        "garden refused the call: 503 busy: database is locked after {} tries",
+        night::TRIES
+    );
+    assert_eq!(stop, Stop::Failed(why.clone()));
+    assert_eq!(
+        sent(&rig.garden, "POST /v1/forget_take"),
+        usize::try_from(night::TRIES).unwrap()
+    );
+    assert_eq!(totals.repeated, u64::from(night::TRIES - 1));
+    assert_eq!(rig.state.lock().unwrap().closed, Vec::<String>::new());
+    assert!(
+        totals
+            .line(&stop, 1.0)
+            .ends_with(&format!(" repeated {} in 1 s: {why}", night::TRIES - 1))
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(
+        (&total["stop"], &total["error"]),
+        (&json!("failed"), &json!(why))
+    );
+}
+
+#[test]
+fn a_gateway_connection_reset_before_the_answer_is_sent_again_and_charged_once() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    rig.gateway.answer_after_head(Vec::new());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 4);
+    assert_eq!((totals.sessions, totals.calls, totals.repeated), (3, 3, 1));
+    assert_eq!((totals.tokens_in, totals.tokens_out), (1_500, 240));
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 3);
+}
+
+#[test]
+fn a_reconcile_done_sent_again_carries_no_judge_counts() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    rig.garden.answer_once("POST /v1/reconcile_done", busy());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.judged, totals.repeated), (3, 1));
+    let stats: Vec<bool> = rig
+        .garden
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/reconcile_done")
+        .map(|r| {
+            let done: c7::ReconcileDoneRequest = serde_json::from_slice(&r.body).unwrap();
+            done.stats.is_some()
+        })
+        .collect();
+    assert_eq!(stats, [true, false]);
+}
+
+#[test]
+fn a_rejection_other_than_busy_and_a_busy_merge_done_end_the_run_at_once() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    rig.garden.answer_once(
+        "POST /v1/forget_take",
+        json_bytes(
+            500,
+            br#"{"code":"store_failed","message":"disk I/O error"}"#,
+        ),
+    );
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Forget], None);
+    assert_eq!(
+        stop,
+        Stop::Failed("garden refused the call: 500 store_failed: disk I/O error".to_owned())
+    );
+    assert_eq!(
+        (sent(&rig.garden, "POST /v1/forget_take"), totals.repeated),
+        (1, 0)
+    );
+
+    let rig = Rig::new(vec![turn(&merge_answer(0..2, "same"), 500, 50)], Vec::new());
+    pairs(&rig.state, 2);
+    rig.garden.answer_once("POST /v1/merge_done", busy());
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Merge], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(
+        (sent(&rig.garden, "POST /v1/merge_done"), totals.repeated),
+        (1, 0)
+    );
+    assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
 }
