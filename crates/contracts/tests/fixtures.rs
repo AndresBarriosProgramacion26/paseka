@@ -721,5 +721,7 @@ fn c14_fixtures_match_the_types() {
     use paseka_contracts::generated::c14 as c;
     roundtrip::<c::Report>("c14/valid/Report.drafted.json");
     roundtrip::<c::Report>("c14/valid/Report.not_drafted.json");
+    roundtrip::<c::Report>("c14/valid/Report.unit_failed.json");
     refused::<c::Report>("c14/invalid/Report.extra_chat_id.json");
+    refused::<c::UnitFailure>("c14/invalid/UnitFailure.extra_journal.json");
 }
