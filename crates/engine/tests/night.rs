@@ -816,6 +816,89 @@ fn stage_c_drops_candidates_about_the_assistant_or_an_outsider_before_propose() 
     assert_screened(&totals, path.as_ref());
 }
 
+/// Names a model gives the owner's entity: the name, an alias, letter cases, a transliteration
+/// with a typo, and names alike none of them.
+const OWNER_FORMS: [&str; 8] = [
+    "Ada Example",
+    "ADA",
+    "A. Example",
+    "\u{c0}da Exampel",
+    "Owner",
+    "the user",
+    "me",
+    "Mira Stone",
+];
+
+/// Kinds a model gives facts about the owner.
+const OWNER_KINDS: [&str; 4] = ["preference", "event", "person", "visit"];
+
+/// `n` candidates about the owner under every form of [`OWNER_FORMS`] and kind of
+/// [`OWNER_KINDS`], then one about another person who shares the owner's first name.
+fn owner_candidates(n: usize) -> Vec<Value> {
+    let mut out: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({"entity": OWNER_FORMS[i % OWNER_FORMS.len()],
+                "kind": OWNER_KINDS[i % OWNER_KINDS.len()],
+                "fact": format!("The owner noted detail number {i}."),
+                "confidence": 0.9, "about": "owner"})
+        })
+        .collect();
+    out.push(json!({"entity": "Ada Quill", "kind": "person",
+        "fact": "Ada Quill plays the cello.", "confidence": 0.9, "about": "person"}));
+    out
+}
+
+/// The entity and kind of each proposal in `sent`.
+fn named_as(sent: &[c7::ProposeRequest]) -> Vec<(String, c7::EntityKind)> {
+    sent.iter()
+        .map(|p| (p.entity.clone().unwrap(), p.kind.unwrap()))
+        .collect()
+}
+
+/// What [`owner_candidates`] of `n` must reach the garden as: every owner fact on entity `owner`
+/// as a person, the other person under the model's name and kind.
+fn owner_named(n: usize) -> Vec<(String, c7::EntityKind)> {
+    let mut want = vec![("owner".to_owned(), c7::EntityKind::Person); n];
+    want.push(("Ada Quill".to_owned(), c7::EntityKind::Person));
+    want
+}
+
+#[test]
+fn stage_c_proposes_every_fact_about_the_owner_on_the_owner_entity_whatever_its_name() {
+    const N: usize = 24;
+    let mut candidates = owner_candidates(N);
+    for c in &mut candidates {
+        c["message"] = 1.into();
+    }
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(2, "s-1/m-1", "user", 1_700_000_001.0, "I said a lot."),
+    ];
+    let answer =
+        json!({"summary": "The owner spoke of themself.", "candidates": candidates}).to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.proposed, u64::try_from(N + 1).unwrap());
+    let state = rig.state.lock().unwrap();
+    assert_eq!(named_as(&state.proposed), owner_named(N));
+}
+
+#[test]
+fn stage_a_hands_every_fact_about_the_owner_to_the_owner_entity_whatever_its_name() {
+    const N: usize = 20;
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": owner_candidates(N)}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 100)], Vec::new());
+    seed(&rig.state, "I said a lot.", "c8:1");
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    assert_eq!(
+        named_as(state.seeds[0].done.as_ref().unwrap()),
+        owner_named(N)
+    );
+}
+
 /// The seedbed refs of a turn request's prompt, in order.
 fn prompt_refs(request: &Request) -> Vec<String> {
     let turn: Value = serde_json::from_slice(&request.body).unwrap();
