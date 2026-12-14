@@ -29,7 +29,7 @@ use crate::night::state::{self, Cursor, Report, Source};
 use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
-    ForgetDoneRequest, ForgetTakeRequest, JudgeStats, ProposalStatus, ProposeRequest,
+    EntityKind, ForgetDoneRequest, ForgetTakeRequest, JudgeStats, ProposalStatus, ProposeRequest,
     ProposeResponse, ReconcileApplied, ReconcileDoneRequest, ReconcileItem, ReconcileJudged,
     ReconcileTakeRequest, SeedRecord, SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest,
     SourceKind,
@@ -1533,20 +1533,26 @@ pub enum Screened {
     Outsider,
 }
 
+/// The C7 id of the owner's entity.
+const OWNER_ENTITY: &str = "owner";
+
 /// The proposal of `candidate` with `source_ref` as its evidence and the model's typing; the
 /// screen of both stages: a fact about the assistant or an outsider never reaches the garden.
+/// A fact about the owner names the entity [`OWNER_ENTITY`] as a person, whatever name and kind
+/// the model gave it.
 fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest, Screened> {
-    match candidate.about {
+    let (entity, kind) = match candidate.about {
         About::Assistant => return Err(Screened::Assistant),
         About::Outsider => return Err(Screened::Outsider),
-        About::Owner | About::Person | About::World => {}
-    }
+        About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
+        About::Person | About::World => (candidate.entity.clone(), candidate.kind),
+    };
     Ok(ProposeRequest {
         fact: fact_text(&candidate.fact),
-        entity: Some(candidate.entity.clone()),
+        entity: Some(entity),
         source_ref,
         valid_from: candidate.valid_from,
-        kind: Some(candidate.kind),
+        kind: Some(kind),
         domain: None,
         attribute: candidate.attribute.clone(),
         valid_to: candidate.valid_to,

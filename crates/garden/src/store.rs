@@ -1993,6 +1993,21 @@ impl Store {
         Ok(usize::try_from(n).unwrap_or(0))
     }
 
+    /// How many current versions `e` has, whatever their validity: the facts
+    /// [`Store::merge_entities`] moves off it.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn current_count(&self, e: &EntityId) -> Result<usize, StoreError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM facts WHERE entity = ?1 AND superseded_at IS NULL",
+            [&e.0],
+            |r| r.get(0),
+        )?;
+        usize::try_from(n).map_err(|_| StoreError::Corrupt(format!("fact count of {}", e.0)))
+    }
+
     /// Every version of every fact about `e`, oldest recorded first.
     ///
     /// # Errors
