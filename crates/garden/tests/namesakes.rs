@@ -1,19 +1,22 @@
 //! `paseka-garden owner namesakes` on a synthetic store that keeps the owner: the dry run lists
-//! the people named like the owner and changes nothing; `--apply` merges those within the bound
-//! of current facts into `owner`, one merge journal row each that `merge_undo` reverses, leaves
-//! a larger namesake and reports a merge the store refuses. Every name is invented.
+//! the people, events and preferences named like the owner and changes nothing; `--apply` merges
+//! those within the bound of current facts into `owner` across kinds, one merge journal row each
+//! that `merge_undo` reverses and `decisions apply` replays, leaves a larger namesake and a place,
+//! reports a merge the store refuses and merges nothing while `owner` is no person. Every name is
+//! invented.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod support;
 
+use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use paseka_garden::merge;
 use paseka_garden::model::{EntityId, EntityKind};
-use paseka_garden::store::{MergeOrigin, MergeRecord, OWNER, Store};
+use paseka_garden::store::{MergeOrigin, MergeRecord, OWNER, Store, StoreError};
 use support::{OWNER_ALIASES, OWNER_NAME, Scratch, attributed, entity, fact};
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
@@ -68,20 +71,68 @@ fn namesake_store(path: &Path) {
     }
 }
 
-/// The command's stdout lines for `args` after `owner namesakes STORE`; it must exit 0.
-fn namesakes(store: &Path, args: &[&str]) -> Vec<String> {
-    let out = Command::new(GARDEN)
-        .args(["owner", "namesakes"])
-        .arg(store)
-        .args(args)
-        .output()
+/// The store at `path`: the owner with one fact, the preference `pref-ada` named like the owner
+/// and the event `event-ada` named like an alias of it with one fact each, the person
+/// `ada-exampl` one edit apart with three, and the place `place-ada` named like the owner with
+/// one.
+fn kinds_store(path: &Path) {
+    let mut s = Store::open(path).unwrap();
+    s.keep_owner(OWNER_NAME, &OWNER_ALIASES.map(String::from))
         .unwrap();
+    let named: [(&str, EntityKind, &str); 4] = [
+        ("pref-ada", EntityKind::Preference, "Ada Example"),
+        ("event-ada", EntityKind::Event, "A. Example"),
+        ("ada-exampl", EntityKind::Person, "Ada Exampl"),
+        ("place-ada", EntityKind::Place, "Ada Example"),
+    ];
+    for (id, kind, name) in named {
+        s.upsert_entity_unresolved(&entity(id, kind, name, &[]))
+            .unwrap();
+    }
+    let facts = [
+        ("f-owner", OWNER),
+        ("f-pref", "pref-ada"),
+        ("f-event", "event-ada"),
+        ("f-p1", "ada-exampl"),
+        ("f-p2", "ada-exampl"),
+        ("f-p3", "ada-exampl"),
+        ("f-place", "place-ada"),
+    ];
+    for (id, e) in facts {
+        s.insert_fact(&fact(id, e, &format!("Detail {id}."), 0, RECORDED))
+            .unwrap();
+    }
+}
+
+/// The stdout lines of the binary run with `args`; it must exit 0.
+fn garden(args: &[&OsStr]) -> Vec<String> {
+    let out = Command::new(GARDEN).args(args).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+/// The command's stdout lines for `args` after `owner namesakes STORE`; it must exit 0.
+fn namesakes(store: &Path, args: &[&str]) -> Vec<String> {
+    let mut all = vec![
+        OsStr::new("owner"),
+        OsStr::new("namesakes"),
+        store.as_os_str(),
+    ];
+    all.extend(args.iter().map(OsStr::new));
+    garden(&all)
+}
+
+/// A transaction time after every run of the command so far.
+fn after_the_runs() -> i64 {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    i64::try_from(since_epoch).unwrap() + 1
 }
 
 /// Each live entity with its current facts, by id.
@@ -176,13 +227,171 @@ fn apply_merges_the_one_fact_namesakes_into_the_owner_and_one_merge_undoes() {
         assert!(live.contains(&EntityId(kept.into())), "{kept}");
     }
 
-    let since_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    merge::undo(&mut s, 1, i64::try_from(since_epoch).unwrap() + 1).unwrap();
+    merge::undo(&mut s, 1, after_the_runs()).unwrap();
     let back = EntityId("ada-example-2".into());
     assert_eq!(s.survivor(&back).unwrap().unwrap().id, back);
     assert_eq!(s.current_count(&back).unwrap(), 1);
     assert_eq!(s.current_count(&owner).unwrap(), 3);
+}
+
+#[test]
+fn apply_merges_one_fact_namesakes_of_other_kinds_and_an_undo_restores_the_kind() {
+    let dir = Scratch::new();
+    let path = dir.store();
+    kinds_store(&path);
+    assert_eq!(
+        namesakes(&path, &[]),
+        [
+            "namesakes 3 mergeable 2 merged 0 refused 0 over_bound 1",
+            "ada-exampl facts 3 over_bound",
+            "event-ada facts 1 mergeable",
+            "pref-ada facts 1 mergeable",
+        ]
+    );
+    assert_eq!(
+        namesakes(&path, &["--apply"]),
+        [
+            "namesakes 3 mergeable 0 merged 2 refused 0 over_bound 1",
+            "ada-exampl facts 3 over_bound",
+            "event-ada facts 1 merged 1",
+            "pref-ada facts 1 merged 2",
+        ]
+    );
+
+    let mut s = Store::open(&path).unwrap();
+    let owner = EntityId(OWNER.into());
+    let (pref, event, place) = (
+        EntityId("pref-ada".into()),
+        EntityId("event-ada".into()),
+        EntityId("place-ada".into()),
+    );
+    let journal: Vec<(i64, EntityId, EntityId, EntityKind)> = s
+        .merges(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|r: MergeRecord| (r.id, r.from, r.into, r.kind))
+        .collect();
+    assert_eq!(
+        journal,
+        [
+            (2, pref.clone(), owner.clone(), EntityKind::Preference),
+            (1, event, owner.clone(), EntityKind::Event),
+        ]
+    );
+    assert_eq!(s.current_count(&owner).unwrap(), 3);
+    assert_eq!(s.survivor(&place).unwrap().unwrap().id, place);
+    assert_eq!(s.current_count(&place).unwrap(), 1);
+
+    merge::undo(&mut s, 2, after_the_runs()).unwrap();
+    let restored = s.survivor(&pref).unwrap().unwrap();
+    assert_eq!(
+        (restored.id, restored.kind),
+        (pref.clone(), EntityKind::Preference)
+    );
+    assert_eq!(s.current_count(&pref).unwrap(), 1);
+    assert_eq!(s.current_count(&owner).unwrap(), 2);
+}
+
+#[test]
+fn a_rebuilt_garden_replays_the_cross_kind_namesake_merges_once() {
+    let dir = Scratch::new();
+    let (old, new) = (dir.store(), dir.0.join("new.sqlite3"));
+    kinds_store(&old);
+    kinds_store(&new);
+    assert_eq!(
+        namesakes(&old, &["--apply"])[0],
+        "namesakes 3 mergeable 0 merged 2 refused 0 over_bound 1"
+    );
+    let apply = || {
+        garden(&[
+            OsStr::new("decisions"),
+            OsStr::new("apply"),
+            OsStr::new("--from"),
+            old.as_os_str(),
+            new.as_os_str(),
+        ])
+    };
+    assert_eq!(apply(), ["applied 2 present 0 pending 0 refused 0"]);
+    assert_eq!(apply(), ["applied 0 present 2 pending 0 refused 0"]);
+
+    let s = Store::open(&new).unwrap();
+    let owner = EntityId(OWNER.into());
+    let journal: Vec<(EntityId, EntityId, EntityKind)> = s
+        .merges(None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|r: MergeRecord| (r.from, r.into, r.kind))
+        .collect();
+    assert_eq!(
+        journal,
+        [
+            (
+                EntityId("pref-ada".into()),
+                owner.clone(),
+                EntityKind::Preference
+            ),
+            (
+                EntityId("event-ada".into()),
+                owner.clone(),
+                EntityKind::Event
+            ),
+        ]
+    );
+    assert_eq!(s.current_count(&owner).unwrap(), 3);
+}
+
+#[test]
+fn a_cross_kind_merge_is_refused_unless_it_takes_a_namesake_into_the_owner() {
+    let dir = Scratch::new();
+    let path = dir.store();
+    kinds_store(&path);
+    let mut s = Store::open(&path).unwrap();
+    let (owner, origin) = (EntityId(OWNER.into()), MergeOrigin::new("owner"));
+    let at = RECORDED + 1;
+    let refusals = [
+        s.merge_entities(&EntityId("pref-ada".into()), &owner, &origin, at),
+        s.merge_entities(&owner, &EntityId("event-ada".into()), &origin, at),
+        s.merge_owner_namesake(&EntityId("place-ada".into()), &origin, at),
+    ];
+    for refused in refusals {
+        let err = refused.unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Invalid(why) if why.contains("only one kind merges")),
+            "{err:?}"
+        );
+    }
+    assert_eq!(s.merges(None, 10).unwrap(), Vec::<MergeRecord>::new());
+}
+
+#[test]
+fn an_owner_entity_of_another_kind_stops_apply_before_any_merge() {
+    let dir = Scratch::new();
+    let path = dir.store();
+    let mut s = Store::open(&path).unwrap();
+    for (id, name) in [(OWNER, OWNER_NAME), ("pref-ada", "Ada Exampl")] {
+        s.upsert_entity_unresolved(&entity(id, EntityKind::Preference, name, &[]))
+            .unwrap();
+    }
+    s.insert_fact(&fact("f-pref", "pref-ada", "Detail f-pref.", 0, RECORDED))
+        .unwrap();
+    drop(s);
+
+    let out = Command::new(GARDEN)
+        .args(["owner", "namesakes"])
+        .arg(&path)
+        .arg("--apply")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(out.stdout, Vec::<u8>::new());
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    let first = stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.contains("entity owner is a preference, not a person")
+            && first.contains("[garden.owner]"),
+        "{stderr}"
+    );
+    let s = Store::open(&path).unwrap();
+    assert_eq!(s.merges(None, 10).unwrap(), Vec::<MergeRecord>::new());
+    assert_eq!(s.current_count(&EntityId("pref-ada".into())).unwrap(), 1);
 }
