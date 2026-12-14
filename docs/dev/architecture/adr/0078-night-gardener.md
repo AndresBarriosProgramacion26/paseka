@@ -87,6 +87,14 @@ never sends them to the model again. The summary is a typed field of the extract
 the session's time span from the messages' `at`; it goes to the run report until the forest
 (ADR-0051 section 1) stores it.
 
+Before it reads its first window, stage c asks the archive once per run to pull the engine's
+dialogue (C10 `sync`), since `list` pulls nothing (section 4) and the archive pulls on its own only
+at its start and on `search`: the walk then sees the dialogue up to the run's start. `pulled` of
+the `total` line counts the items the pull put. When the pull answers `synced` false, or fails
+after its tries, the night reads `health` for its `sync_error` and walks the archive as it is:
+`pull_error` of the `total` line holds the failure with the `sync_error`, the summary line names
+it, and the run's stop does not change.
+
 Every write goes through `propose` and `seedbed_done`, the garden's one write path (ADR-0055
 section 2). The prompt says that the garden refuses secret values and that a fact may only say a
 secret exists; the garden's refusal screen still refuses a value that looks secret.
@@ -132,7 +140,8 @@ A call the garden answers `503 busy`, and a call to the garden, the archive or t
 connection is reset, breaks or ends before the whole answer, is sent again after 1, 2, 4, 8 and
 16 s: at most 6 tries and 31 s of waiting (the tests set a smaller base). A garden or archive
 call is sent again only where a repeat applies nothing twice: the reads (`seedbed_take`,
-`forget_take`, `reconcile_take`, `merge_take`, `list`), `seedbed_done` (a processed record
+`forget_take`, `reconcile_take`, `merge_take`, `list`, `health`), `sync` (a pull puts only what
+the archive lacks), `seedbed_done` (a processed record
 answers its stored outcomes), `forget_done` (a taken row changes nothing), `reconcile_done` (a
 judged fact answers its stored outcomes; the repeat leaves out the judge's counts, which the
 garden adds before the items, so they may be lost but never counted twice) and `forest_put` (an
@@ -141,7 +150,8 @@ answer may have recorded a refusal; `merge_done` never, since each call adds a v
 pair. A failed try of a model call charges nothing. The `total` line counts the repeats in
 `repeated`, and the summary shows them when there are any. Any other gateway error
 (`quota_exhausted`, `unavailable`, `overloaded`, a timeout), any other failure of the garden or
-the archive, and the last failure of the tries stop the run with exit 1, the error in the
+the archive, and the last failure of the tries stop the run with exit 1, except a failed pull
+before stage c (section 2), the error in the
 summary with the number of tries; what was done stays done.
 
 The prompt estimate is `ceil(ascii / 3.5 + other / 2)` characters, since Cyrillic text takes
@@ -181,7 +191,8 @@ Stages a and b keep no cursor: the garden's `processed_at` and `taken_at` are th
 
 The one-line summary on stderr: `ulei-engine night: <stop> taken <n> proposed <n> accepted <n>
 digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> tokens <in>/<out> usd <x>
-[repeated <n>] in <s> s`.
+[repeated <n>] in <s> s`, then `: <error>` when the run failed and `; archive pull failed: <error>`
+when the pull before stage c failed (section 2).
 
 ### 6. Money
 
@@ -194,8 +205,9 @@ clean: the cursor and the garden hold exactly what was done, and the next run go
 C4G's `GET /v1/model/spend` answers only the gateway's own uid and counts per login, not per
 caller, so the night cannot use it. A call without a `usage` event is priced from its estimates.
 
-`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory: it
-walks the same pages read only and prints per stage the records, sessions, messages and calls it
+`--dry-run` calls no model and writes nothing to the garden, the archive or the state directory,
+so it asks the archive for no pull and estimates stage c over the dialogue of the archive's last
+pull: it walks the same pages read only and prints per stage the records, sessions, messages and calls it
 would send, the estimated input tokens and the estimated cost, the output taken as a quarter of the
 input and at most `night.max_tokens` per call. `--limit-sessions N` ends stage c after N sessions
 or parts.

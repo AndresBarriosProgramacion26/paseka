@@ -1,5 +1,5 @@
 //! The night's clients of the garden's C7 night methods and `propose`, and of the archive's C10
-//! `list` and `forest_put`: HTTP/1.1 with JSON bodies over their Unix sockets, one request per connection, through
+//! `sync`, `health`, `list` and `forest_put`: HTTP/1.1 with JSON bodies over their Unix sockets, one request per connection, through
 //! the engine's gateway reader.
 
 use std::fmt;
@@ -247,7 +247,7 @@ impl Garden {
     }
 }
 
-/// The archive's C10 `list` and the forest's `forest_put`.
+/// The archive's C10 `sync`, `health` and `list`, and the forest's `forest_put`.
 #[derive(Debug, Clone)]
 pub struct Archive(Http);
 
@@ -256,6 +256,28 @@ impl Archive {
     #[must_use]
     pub fn new(socket: PathBuf) -> Self {
         Self(Http::new("archive", socket))
+    }
+
+    /// C10 `sync`: the archive pulls the engine's dialogue now.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn sync(&self) -> Result<c10::SyncResponse, Error> {
+        let answer = self
+            .0
+            .call("sync", serde_json::to_vec(&c10::SyncRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a SyncResponse"))
+    }
+
+    /// C10 `health`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn health(&self) -> Result<c10::Health, Error> {
+        let answer = self
+            .0
+            .call("health", serde_json::to_vec(&c10::HealthRequest {}))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a Health"))
     }
 
     /// C10 `list`.
