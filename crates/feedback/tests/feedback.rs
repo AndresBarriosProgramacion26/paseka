@@ -532,6 +532,14 @@ fn state_of(store: &Store, sha: &str) -> String {
 fn an_approved_batch_is_uploaded_byte_for_byte_and_becomes_sent() {
     use paseka_feedback::upload;
     let (dir, mut s, mut store, bytes, sha) = approved_batch("upload-ok");
+    let (endpoint, taken) = fake_intake(|body| {
+        let sha = paseka_feedback::sha256_hex(body);
+        (
+            201,
+            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
+        )
+    });
+    s.endpoint = Some(endpoint);
     // A second /feedback send of the same hash: the approval stands.
     batch::answer(&mut store, &sha[..8], Answer::Approve, NOON + 135_000).unwrap();
     let (done, failed) =
@@ -818,14 +826,6 @@ fn a_unit_failure_report_holds_no_personal_data_and_leaves_as_approved() {
     let approved =
         batch::answer(&mut store, &doc.sha256[..8], Answer::Approve, NOON + 70_000).unwrap();
     assert_eq!(approved.bytes, doc.bytes);
-    let (endpoint, taken) = fake_intake(|body| {
-        let sha = paseka_feedback::sha256_hex(body);
-        (
-            201,
-            format!("{{\"id\":\"00aa11bb22cc33dd\",\"sha256\":\"{sha}\"}}"),
-        )
-    });
-    s.endpoint = Some(endpoint);
     let (done, failed) = upload::upload(
         &mut store,
         &s,
