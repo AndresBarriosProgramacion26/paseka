@@ -36,12 +36,12 @@ Then the inbox's ``ENABLED`` is removed, so the alerts' events below stay pendin
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` event of the unit
 in the owner inbox with that ``Result``, the host and a journal, and send nothing; with
-``paseka-inbox.service`` stopped, after a ``reset-failed``, the next failed run's alert must send
-one ``sendMessage`` to the owner naming the unit and the inbox that did not take the event, and,
-while the fake Bot API also
-refuses ``sendMessage``, the run after must leave the alert ``failed`` with ``Result=exit-code`` and
+``paseka-inbox.service`` stopped, after a ``reset-failed``, while the fake Bot API refuses
+``sendMessage``, the next failed run must leave the alert ``failed`` with ``Result=exit-code`` and
 ``ExecMainStatus=1``, the exit of ``paseka-tg notify`` for a failed send, once, and nothing sent;
-the inbox is started again (ADR-0097 section 6).
+then, with ``sendMessage`` answered, two failed runs must make the alert send one ``sendMessage``
+to the owner naming the unit and the inbox that did not take the event, the fallback's bound of
+one notice per unit, ``Result`` and UTC day; the inbox is started again (ADR-0097 section 6).
 ``paseka-backup-replicate.service`` (ADR-0118 section 16) gets a ``backup.toml`` with replication
 on, a file replica directory and a sync interval of one second, a manifest replicating one
 synthetic WAL database under WORKDIR, the age key of ``paseka-backup init``, the drop-in
@@ -85,9 +85,10 @@ a turn of ``paseka-engine`` must end ``completed``, and after the fake qb is sto
 and socket deleted and made again and the fake qb started, the next turn too, with the same main
 pid and no restart; then SIGABRT, what a panic raises under ``panic = "abort"``, must get
 ``paseka-engine`` restarted with the owner session's turn in flight and the session idle in
-``paseka status``, with no run of ``paseka-alert@paseka-engine.service`` and no ``unit_failed``
-event of the engine, since a restart within the start limit is no failure (``RestartMode=direct``),
-and ``paseka-tg`` restarted.
+``paseka status``, and ``paseka-alert@paseka-engine.service``, which each crash of a unit with
+``RestartMode=normal`` starts, must succeed and leave one ``unit_failed`` event of the engine with
+a signal's ``Result`` (delivery stays off); a second SIGABRT must start it again and add none; then
+``paseka-tg`` must be restarted after its SIGABRT.
 
 MODE ``system`` installs with ``sudo`` the system units of ``deploy/systemd/system`` with their
 placeholders filled for the runner's account (ADR-0069 section 4) and starts the engine there
@@ -104,9 +105,15 @@ after each run. Before that it installs this checkout's units with every drop-in
 ``deploy/install.sh --system --sandbox`` with synthetic parameters and ``--owner-full-access``:
 ``systemd-analyze verify`` must accept the engine's unit and the proxy's with them, and the
 manager must load the five in order, 40 resetting the home's tmpfs and the deny lists of the
-others, and without 40 those of 05, 10, 20 and 30 in force (ADR-0111).
+others, and without 40 those of 05, 10, 20 and 30 in force (ADR-0111). Last, with this checkout's
+units from ``deploy/install.sh --system`` and ``paseka-priv.service`` beside them, each of the
+engine, the root helper and the gateway proxy must name ``paseka-system-alert@<name>.service`` in
+``OnFailure=``, which must load from ``paseka-system-alert@.service`` as a oneshot of the runner's
+account; with the account's ``paseka-inbox.service`` running, a SIGABRT of the system engine must
+make it succeed and leave one ``unit_failed`` event of the engine with a signal's ``Result``
+(ADR-0097 section 6).
 
-The passed checks are folded into four notices (two in MODE ``system``), one line per check with
+The passed checks are folded into four notices (three in MODE ``system``), one line per check with
 its measured value; a failed check is an error annotation of its own. Every check whose units
 started runs, and any failed check makes the exit status 1. The log names each check's seconds as
 it ends, which shows where the CI job ``systemd-units`` spends its time.
@@ -213,6 +220,11 @@ MODES = ("default", "sandbox", "system")
 # The engine's system unit and the gateway proxy it requires (ADR-0069 section 2).
 SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
 SYSTEM_UNIT_DIR = Path("/etc/systemd/system")
+# The system units' failure alert, which deploy/install.sh --system installs beside them, the root
+# helper it alerts for too, and the system units that name it (ADR-0097 section 6).
+SYSTEM_ALERT = "paseka-system-alert@.service"
+PRIV = "paseka-priv.service"
+ALERTED_SYSTEM_UNITS = ("paseka-engine.service", PRIV, "paseka-qb-proxy.service")
 DROPIN_DIR = SYSTEM_UNIT_DIR / "paseka-engine.service.d"
 DROPINS = (
     "05-sandbox.conf", "10-host.conf", "20-home-allowlist.conf", "30-secretary-health.conf",
@@ -263,6 +275,8 @@ ALERT_TIMEOUT = 30.0
 ALERT_HOLD_SECONDS = 2.0
 # The direct notice's line saying the owner inbox did not take the event (ADR-0097 section 6).
 INBOX_DOWN_LINE = "The owner inbox could not take its event."
+# The manager's `Result` of a service whose main process died of a signal, with or without a core.
+SIGNAL_RESULTS = ("signal", "core-dump")
 
 
 class FakeQb:
@@ -767,11 +781,12 @@ def aborted(unit: str) -> str:
 
 
 def engine_abort(
-    qb: FakeQb, values: dict[str, str | int | bool], paseka: Path, config: Path
+    qb: FakeQb, api: FakeBotApi, values: dict[str, str | int | bool], paseka: Path, config: Path,
 ) -> str:
     """Starts a turn of the owner session that the fake qb holds, aborts `paseka-engine` and checks
-    that `paseka status` exits 0 with the session idle after the restart, and that the restart
-    started no run of the engine's failure alert and stored no `unit_failed` event of it."""
+    that `paseka status` exits 0 with the session idle after the restart, that the failure alert
+    the crash started stored one `unit_failed` event of the engine with a signal's `Result`, and
+    that a second crash the same day starts the alert again and adds none."""
     socket_path = str(values["engine.c6_socket"])
     session = str(values["engine.owner_session"])
     submitted, _ = call(socket_path, "submit_turn", {"session": session, "prompt": "abort probe"})
@@ -786,6 +801,7 @@ def engine_abort(
     before, _ = call(socket_path, "status", {"session": session})
     if not before["running"]:
         raise Failure(f"the session does not run turn {turn}: {before}")
+    alert = f"paseka-alert@{ENGINE}"
     cursor = journal_cursor()
     restart_line = aborted(ENGINE)
     lines = status_up(paseka, config).splitlines()
@@ -793,17 +809,34 @@ def engine_abort(
     if not session_line.startswith(f"session: {session} idle "):
         raise Failure(f"{restart_line}; paseka status shows {session_line!r}")
     last = next((line for line in lines if line.startswith("last turn: ")), "")
-    alert = f"paseka-alert@{ENGINE}"
-    time.sleep(ALERT_HOLD_SECONDS)
-    started = [x for x in unit_lines_after(cursor, alert)
-               if f"{alert}/start" in x or f"Starting {alert}" in x]
-    events = unit_events(values, ENGINE)
-    if started or events:
-        raise Failure(f"{restart_line}; {alert} started: {started}; unit_failed events: {events}")
+    alert_ended(ENGINE, alert, True, api, cursor, ALERT_TIMEOUT)
+    first = crash_event(values, ENGINE)
+    cursor = journal_cursor()
+    again = aborted(ENGINE)
+    alert_ended(ENGINE, alert, True, api, cursor, ALERT_TIMEOUT)
+    second = crash_event(values, ENGINE)
+    if second != first:
+        raise Failure(f"{again}; the second crash's alert left {second}, not {first}")
     return (
         f"turn {turn} reached the fake qb and runs; {restart_line}; paseka status exit 0, "
-        f"{session_line}; {last}; no run of {alert}, no unit_failed event"
+        f"{session_line}; {last}; {alert} succeeded, one event {first}; {again}, {alert} "
+        "succeeded again, no second event"
     )
+
+
+def crash_event(values: dict[str, str | int | bool], unit: str) -> tuple[str, str, str]:
+    """The id, `Result` and status of the one `unit_failed` event of ``unit``, which died of a
+    signal; a failure unless there is exactly one with a signal's `Result`, this host and a
+    journal."""
+    events = unit_events(values, unit)
+    if len(events) != 1:
+        raise Failure(f"{len(events)} unit_failed events of {unit}: {events}")
+    eid, payload, status = events[0]
+    host = os.uname().nodename
+    if payload["result"] not in SIGNAL_RESULTS or payload["host"] != host or not payload["journal"]:
+        raise Failure(f"unit_failed event {eid} {status}: {payload}, want a result of "
+                      f"{SIGNAL_RESULTS}, host {host} and a journal")
+    return eid, payload["result"], status
 
 
 def span_seconds(span: str) -> float:
@@ -1276,9 +1309,10 @@ def dropins_loaded(home: Path, work: Path) -> str:
 
 
 def remove_system() -> None:
-    system_ctl("stop", *SYSTEM_UNITS)
+    system_ctl("stop", *SYSTEM_UNITS, PRIV, "paseka-system-alert@*")
     root(["rm", "-rf", str(DROPIN_DIR)])
-    root(["rm", "-f", *(str(SYSTEM_UNIT_DIR / name) for name in SYSTEM_UNITS)])
+    root(["rm", "-f",
+          *(str(SYSTEM_UNIT_DIR / name) for name in (*SYSTEM_UNITS, SYSTEM_ALERT, PRIV))])
     system_ctl("daemon-reload")
     system_ctl("reset-failed")
 
@@ -1366,6 +1400,64 @@ def base_and_candidate(qb: FakeQb, values: dict[str, str | int | bool], home: Pa
     )
     return (f"base {base[:12]} ({', '.join(units)}), {lost}; candidate without the sandbox, "
             f"{plain}; candidate with drop-in 05, {sandboxed}")
+
+
+def system_lines_after(cursor: str, unit: str) -> list[str]:
+    """The journal lines of the system unit ``unit`` and of the system manager on it after
+    ``cursor``."""
+    done = subprocess.run(
+        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--after-cursor={cursor}",
+         f"_SYSTEMD_UNIT={unit}", "+", f"UNIT={unit}"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    return done.stdout.splitlines()
+
+
+def system_alert(values: dict[str, str | int | bool]) -> str:
+    """This checkout's system units from ``deploy/install.sh --system`` and ``paseka-priv.service``
+    name the system alert in ``OnFailure=``, which loads from its template as the runner's account;
+    a SIGABRT of the system engine starts it, and with the account's inbox running it stores one
+    `unit_failed` event of the engine with a signal's `Result`, this host and a journal."""
+    account = own_group()
+    install_script()
+    root(["install", "-m", "0644", str(ROOT / "deploy/systemd/system" / PRIV),
+          str(SYSTEM_UNIT_DIR / PRIV)])
+    root(["systemctl", "daemon-reload"])
+    for unit in ALERTED_SYSTEM_UNITS:
+        alert = f"paseka-system-alert@{unit}"
+        named = show(unit, "OnFailure", system=True)["OnFailure"].split()
+        if alert not in named:
+            raise Failure(f"{unit}: OnFailure={' '.join(named)}, without {alert}")
+    alert = f"paseka-system-alert@{ENGINE}"
+    loaded = show(alert, "LoadState", "FragmentPath", "User", "Type", system=True)
+    want = {"LoadState": "loaded", "FragmentPath": str(SYSTEM_UNIT_DIR / SYSTEM_ALERT),
+            "User": account, "Type": "oneshot"}
+    if loaded != want:
+        raise Failure(f"{alert}: {loaded}, want {want}")
+    # The event stays pending: a delivered one would start a turn the fake qb holds.
+    (Path(str(values["inbox.root"])) / "ENABLED").unlink(missing_ok=True)
+    done = systemctl("start", INBOX)
+    if done.returncode != 0:
+        raise Failure(f"systemctl --user start {INBOX}: {done.stderr.strip()}")
+    try:
+        inbox = Path(str(values["inbox.socket"]))
+        poll(f"{INBOX}'s socket", START_TIMEOUT, lambda: [inbox] if inbox.is_socket() else [])
+        engine = system_engine(lambda: "C6 answers", values)
+        pid = show(ENGINE, "MainPID", system=True)["MainPID"]
+        cursor = journal_cursor()
+        root(["kill", "-ABRT", pid])
+        end = f"{alert}: Deactivated successfully"
+        try:
+            poll(f"{end!r} in the journal", ALERT_TIMEOUT,
+                 lambda: [x for x in system_lines_after(cursor, alert) if end in x])
+        except Failure as e:
+            raise Failure(f"{e}: {show(alert, 'ActiveState', 'Result', system=True)}; journal: "
+                          f"{system_lines_after(cursor, alert)[-10:]}") from None
+        event = crash_event(values, ENGINE)
+    finally:
+        systemctl("stop", INBOX)
+    return (f"{', '.join(ALERTED_SYSTEM_UNITS)} name it; {alert} loads from {SYSTEM_ALERT} as "
+            f"{account}; system engine {engine}, SIGABRT: {alert} succeeded, one event {event}")
 
 
 def tg_abort(paseka: Path, config: Path) -> str:
@@ -1845,26 +1937,8 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
             f"{found[1][0]}, {found[1][1]}; nothing sent")
 
 
-def backup_alert_fallback(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
-    """With `paseka-inbox.service` stopped, the next failed backup's alert cannot publish its event
-    and sends the owner one notice naming the unit, its `Result`, the inbox that did not take the
-    event and its journal command, and ends with success."""
-    systemctl("reset-failed", BACKUP, ALERT)
-    want = (f"paseka: {BACKUP} failed on ", "Result exit-code", INBOX_DOWN_LINE,
-            f"journalctl --user -u {BACKUP}")
-    owner = values["telegram.owner_ids"]
-    before = len(api.sent)
-    cursor = journal_cursor()
-    backup_fails()
-    alert_ended(BACKUP, ALERT, True, api, cursor, ALERT_TIMEOUT)
-    sent = api.sent[before:]
-    if len(sent) != 1 or sent[0]["chat_id"] != owner or not all(w in sent[0]["text"] for w in want):
-        raise Failure(f"{ALERT} with the inbox stopped sent {sent}, want one to {owner} with {want}")
-    return f"{INBOX} stopped: {ALERT} sent one notice {sent[0]['text']!r}"
-
-
 def backup_alert_unsent(api: FakeBotApi) -> str:
-    """With the inbox still stopped and the fake Bot API refusing `sendMessage`, the next failed
+    """With `paseka-inbox.service` stopped and the fake Bot API refusing `sendMessage`, a failed
     backup makes the alert end `failed` with `Result=exit-code` and `paseka-tg notify`'s exit 1
     for a failed send, with the refused request recorded, none accepted, and no second run."""
     systemctl("reset-failed", BACKUP, ALERT)
@@ -1885,6 +1959,27 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
         return f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run"
     finally:
         api.refuse.clear()
+
+
+def backup_alert_fallback(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
+    """With the inbox still stopped, the next failed backup's alert cannot publish its event and
+    sends the owner one notice naming the unit, its `Result`, the inbox that did not take the
+    event and its journal command, and ends with success; the failed run after it, the same unit,
+    `Result` and UTC day, makes the alert end with success and send nothing."""
+    systemctl("reset-failed", BACKUP, ALERT)
+    want = (f"paseka: {BACKUP} failed on ", "Result exit-code", INBOX_DOWN_LINE,
+            f"journalctl --user -u {BACKUP}")
+    owner = values["telegram.owner_ids"]
+    before = len(api.sent)
+    for _ in (1, 2):
+        cursor = journal_cursor()
+        backup_fails()
+        alert_ended(BACKUP, ALERT, True, api, cursor, ALERT_TIMEOUT)
+    sent = api.sent[before:]
+    if len(sent) != 1 or sent[0]["chat_id"] != owner or not all(w in sent[0]["text"] for w in want):
+        raise Failure(f"{ALERT} with the inbox stopped sent {sent} for two failed runs, want one "
+                      f"to {owner} with {want}")
+    return f"{INBOX} stopped, two failed runs: {ALERT} sent one notice {sent[0]['text']!r}"
 
 
 class Replication:
@@ -2309,14 +2404,17 @@ def system_checks(notices: Notices, work: Path, bindir: Path) -> bool:
     fake_qb.start()
     title = "system paseka-engine.service: qb gateway re-created"
     loaded = "system paseka-engine.service: drop-ins"
+    alerted = "system units: failure alert"
     try:
         values = settings(dirs, free_port(), dirs["qb"], Bed(bindir, work), bindir)
         write_config(dirs, values)
         passed = notices.check(loaded, loaded, lambda: dropins_loaded(dirs["home"], work))
         remove_system()
-        return passed & notices.check(
+        passed &= notices.check(
             title, title, lambda: base_and_candidate(fake_qb, values, dirs["home"]),
         )
+        remove_system()
+        return passed & notices.check(alerted, alerted, lambda: system_alert(values))
     finally:
         remove_system()
         fake_qb.close()
@@ -2401,15 +2499,15 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             if alerted:
                 systemctl("stop", INBOX)
                 try:
-                    fell_back = notices.check(
-                        starts, f"{mode} {ALERT} with the inbox stopped: one notice",
-                        lambda: backup_alert_fallback(api, values),
+                    unsent = notices.check(
+                        starts, f"{mode} {ALERT} without the inbox and telegram",
+                        lambda: backup_alert_unsent(api),
                     )
-                    passed &= fell_back
-                    if fell_back:
+                    passed &= unsent
+                    if unsent:
                         passed &= notices.check(
-                            starts, f"{mode} {ALERT} without the inbox and telegram",
-                            lambda: backup_alert_unsent(api),
+                            starts, f"{mode} {ALERT} with the inbox stopped: one notice a day",
+                            lambda: backup_alert_fallback(api, values),
                         )
                 finally:
                     systemctl("start", INBOX)
@@ -2487,7 +2585,7 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             )
             passed &= notices.check(
                 ends, "SIGABRT of paseka-engine.service",
-                lambda: engine_abort(fake_qb, values, paseka, config),
+                lambda: engine_abort(fake_qb, api, values, paseka, config),
             )
             passed &= notices.check(
                 ends, "SIGABRT of paseka-tg.service", lambda: tg_abort(paseka, config),
@@ -2500,7 +2598,8 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
         return passed
     finally:
         systemctl("stop", *UNITS, NIGHT, UNCERTAIN, WATCHDOG, BACKUP, ALERT, REPLICATE,
-                  REPLICATE_ALERT, *REPLICA_ALERTS, *REPLICA_ALERTS.values())
+                  REPLICATE_ALERT, *REPLICA_ALERTS, *REPLICA_ALERTS.values(),
+                  *(f"paseka-alert@{unit}" for unit in UNITS))
         systemctl("stop", "paseka-connector-*.service")
         api.release.set()
         api.shutdown()
