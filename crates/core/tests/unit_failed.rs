@@ -88,6 +88,13 @@ impl Stand {
     /// `exe <prefix> unit-failed <unit> --config <config>` with the fake first on `PATH` and
     /// `MONITOR_SERVICE_RESULT` set to `result` when given, else unset.
     fn run(&self, exe: &str, prefix: &[&str], unit: &str, result: Option<&str>) -> Output {
+        self.command(exe, prefix, unit, result)
+            .output()
+            .expect("run unit-failed")
+    }
+
+    /// The command [`Stand::run`] runs, for more arguments.
+    fn command(&self, exe: &str, prefix: &[&str], unit: &str, result: Option<&str>) -> Command {
         let mut paths = vec![self.scratch.0.join("bin")];
         if self.system_path {
             let path = std::env::var_os("PATH").unwrap_or_default();
@@ -103,7 +110,7 @@ impl Stand {
         if let Some(result) = result {
             command.env("MONITOR_SERVICE_RESULT", result);
         }
-        command.output().expect("run unit-failed")
+        command
     }
 
     /// The arguments the fake `journalctl` got, or `None` when it never ran.
@@ -226,6 +233,45 @@ fn a_failed_unit_is_stored_once_per_result_with_its_journal_tail_and_its_policy(
         assert!(prompt.contains(line), "{line}: {prompt}");
     }
     assert!(prompt.contains("\"kind\": \"unit_failed\""), "{prompt}");
+}
+
+#[test]
+fn a_failed_system_unit_is_published_with_the_tail_of_the_system_journal() {
+    let stand = Stand::new(Journal::Prints("example paseka-engine[7]: aborted\n"), true);
+
+    let callers: [(&str, &[&str]); 2] = [(INBOX, &[]), (PASEKA, &["inbox"])];
+    for (exe, prefix) in callers {
+        let out = stand
+            .command(exe, prefix, "paseka-engine.service", Some("core-dump"))
+            .arg("--system")
+            .output()
+            .expect("run unit-failed --system");
+        let id = published(&out);
+        let (packet, count) = inbox_event(&stand.root, &id);
+        assert_eq!(count, 1);
+        let payload = payload_of(&packet.expect("stored packet"));
+        assert_eq!(payload["unit"], "paseka-engine.service");
+        assert_eq!(payload["result"], "core-dump");
+        assert_eq!(payload["journal"], "example paseka-engine[7]: aborted");
+        assert_eq!(
+            stand.journal_args().expect("journalctl ran"),
+            [
+                "--unit=paseka-engine.service",
+                "--lines=50",
+                "--no-pager",
+                "--output=short-iso",
+            ]
+        );
+    }
+
+    let twice = stand
+        .command(INBOX, &[], "paseka-engine.service", Some("core-dump"))
+        .args(["--system", "--system"])
+        .output()
+        .expect("run unit-failed --system --system");
+    assert_eq!(twice.status.code(), Some(2));
+    assert!(text(&twice.stderr).starts_with("usage: paseka-inbox"));
+    assert_eq!(stand.stored(), 1);
 }
 
 #[test]

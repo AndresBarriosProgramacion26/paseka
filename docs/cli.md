@@ -61,16 +61,19 @@ another outcome, a missing, blank, multi-line or longer note, or an unusable con
 ## `paseka inbox unit-failed`
 
 ```sh
-paseka inbox unit-failed NAME.service [--config PATH]
+paseka inbox unit-failed NAME.service [--system] [--config PATH]
 ```
 
 A failed paseka service reports itself to the agent (ADR-0097 section 6). The service manager
-runs it through `paseka-alert@.service`, the failure hook of every paseka user service, which
-sets `MONITOR_SERVICE_RESULT`; a start without that variable is refused. It reads `inbox.root`
-and `inbox.socket` from `paseka.toml` (found as for `paseka status`), the last 50 lines of the
-unit's user journal (at most 8192 bytes of them) and the host name, and publishes one
-owner-inbox event `unit_failed` signed with the producer key. A journal that cannot be read does
-not stop it: the event's journal is then one line, `the journal could not be read: <reason>`.
+runs it through `paseka-alert@.service`, the failure hook of every paseka user service, or, with
+`--system`, through `paseka-system-alert@.service`, the hook of the system units, which runs as
+the paseka account; both set `MONITOR_SERVICE_RESULT`, and a start without that variable is
+refused. It reads `inbox.root` and `inbox.socket` from `paseka.toml` (found as for `paseka
+status`), the last 50 lines (at most 8192 bytes of them) of the unit's user journal, or with
+`--system` of the system journal as far as the account may read it, and the host name, and
+publishes one owner-inbox event `unit_failed` signed with the producer key. A journal that
+cannot be read does not stop it: the event's journal is then one line, `the journal could not be
+read: <reason>`.
 The agent looks into the failure and fixes it when it can; otherwise it mentions the unit, the
 result and what it found once in its next reply. The same unit failing with the same result on
 the same UTC day publishes no second event.

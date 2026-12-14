@@ -26,7 +26,7 @@ use paseka_core::inbox::{Inbox, own_uid};
 use paseka_core::reconcile;
 use paseka_core::serve::{READ_TIMEOUT, Server, bind};
 use paseka_core::status;
-use paseka_core::unit_failed::Failed;
+use paseka_core::unit_failed::{Failed, Manager};
 
 const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox serve [--config PATH] [--deliver-tick-ms N] [--lease-ttl-ms N] \
@@ -35,7 +35,7 @@ const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox status [--config PATH]
        paseka-inbox doctor [--config PATH]
        paseka-inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
-       paseka-inbox unit-failed NAME.service [--config PATH]
+       paseka-inbox unit-failed NAME.service [--system] [--config PATH]
 ";
 /// Exit status of a usage error or of a config `status` cannot use.
 const USAGE_ERROR: u8 = 2;
@@ -92,8 +92,18 @@ fn main() -> ExitCode {
         }
         Some("unit-failed") => {
             let unit = args.next();
-            match (unit, flags(args, ["--config"])) {
-                (Some(unit), Some([config])) => run_unit_failed(&unit, config.as_deref()),
+            let mut rest: Vec<_> = args.collect();
+            let system = rest
+                .iter()
+                .position(|a| a == "--system")
+                .map(|at| rest.remove(at));
+            let manager = if system.is_some() {
+                Manager::System
+            } else {
+                Manager::User
+            };
+            match (unit, flags(rest.into_iter(), ["--config"])) {
+                (Some(unit), Some([config])) => run_unit_failed(&unit, manager, config.as_deref()),
                 _ => usage(),
             }
         }
@@ -248,12 +258,12 @@ fn run_reconcile(
     }
 }
 
-/// Publishes the C1 `unit_failed` event of `unit`, its result the manager's
+/// Publishes the C1 `unit_failed` event of `unit` of `manager`, its result the manager's
 /// `MONITOR_SERVICE_RESULT`, through the daemon of the config `flag` names: exit 0 and the event
 /// id; 2 with one stderr line and nothing sent when the variable is unset or an argument or the
 /// config is unusable; 1 with one stderr line when the host name cannot be read or the inbox
 /// cannot be reached or refuses.
-fn run_unit_failed(unit: &OsStr, flag: Option<&Path>) -> ExitCode {
+fn run_unit_failed(unit: &OsStr, manager: Manager, flag: Option<&Path>) -> ExitCode {
     let refuse = |reason: &str| {
         let _ = writeln!(std::io::stderr(), "paseka-inbox unit-failed: {reason}");
         ExitCode::from(USAGE_ERROR)
@@ -266,7 +276,7 @@ fn run_unit_failed(unit: &OsStr, flag: Option<&Path>) -> ExitCode {
     let (Some(unit), Some(result)) = (unit.to_str(), result.to_str()) else {
         return refuse("the unit and MONITOR_SERVICE_RESULT must be UTF-8");
     };
-    let failed = match Failed::new(unit, result) {
+    let failed = match Failed::new(unit, result, manager) {
         Ok(failed) => failed,
         Err(reason) => return refuse(&reason),
     };

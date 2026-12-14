@@ -1248,7 +1248,8 @@ still puts the engine into a user namespace, where `sudo` fails.
 ### 6.3 Case (b): the engine as a system unit
 
 The engine runs from `deploy/systemd/system/paseka-engine.service` with the gateway proxy
-`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111) and, only when the owner
+`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111), the system units'
+failure alert `paseka-system-alert@.service` (ADR-0097 section 6) and, only when the owner
 chooses the sandbox, the drop-ins of `deploy/systemd/system/paseka-engine.service.d/` (ADR-0117).
 `deploy/install.sh --system` fills their placeholders for the account and, with `--sandbox`, for
 the host parameters of a file outside the checkout, and puts them into `/etc/systemd/system` and
@@ -1365,8 +1366,9 @@ Roll back one drop-in: as root `rm /etc/systemd/system/paseka-engine.service.d/<
 puts 20 back, and 10 or 30 while the parameter file still gives their keys; remove the keys first.
 
 Roll back the system unit: as root `systemctl disable --now paseka-engine.service paseka-qb-proxy.socket
-paseka-qb-proxy.service`, remove the three units and the engine's `.d` directory, `systemctl
-daemon-reload`; as `<PASEKA_USER>` remove `90-system-unit.conf` and the
+paseka-qb-proxy.service`, remove the three units, the engine's `.d` directory and, unless
+`paseka-priv.service` stays, `paseka-system-alert@.service`, `systemctl daemon-reload`; as
+`<PASEKA_USER>` remove `90-system-unit.conf` and the
 six `90-system-engine.conf`, `systemctl --user daemon-reload && systemctl --user start
 paseka-engine.service && systemctl --user restart paseka-inbox.service paseka-tg.service`.
 
