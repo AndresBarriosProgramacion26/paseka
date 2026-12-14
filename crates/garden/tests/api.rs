@@ -159,14 +159,17 @@ fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_
     assert_eq!(req.valid_from, Some(birth as f64));
     let r = decided(&mut g, &req, 100);
     assert_eq!(r.status, c7::ProposalStatus::Accepted);
-    let found = g.garden_search(&search("born", None, false), 200).unwrap();
-    let f = &found.response.facts[0];
-    assert_eq!(f.fact_id, r.fact_id);
-    assert_eq!(Some(f.valid_from), req.valid_from);
-    let then = g
-        .garden_search(&search("born", Some(150.0), false), 200)
-        .unwrap();
-    assert_eq!(Some(then.response.facts[0].valid_from), req.valid_from);
+    // The fact and its processed record, a passage, both answer with the record's start.
+    for as_of in [None, Some(150.0)] {
+        let found = g.garden_search(&search("born", as_of, false), 200).unwrap();
+        let facts = &found.response.facts;
+        let ids: Vec<Option<String>> = facts.iter().map(|f| f.fact_id.clone()).collect();
+        assert!(ids.contains(&r.fact_id), "{ids:?}");
+        assert_eq!(
+            facts.iter().map(|f| Some(f.valid_from)).collect::<Vec<_>>(),
+            vec![req.valid_from; facts.len()]
+        );
+    }
     let facts = g
         .store()
         .facts_of(&EntityId("ada-example".into()), 200, 200)
