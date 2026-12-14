@@ -70,7 +70,7 @@ that builds ADR-0057 names its commands apart from these in its own ADR.
 | `paseka-backup restore-test REPO PATH DEST` | Section 10. |
 | `paseka-backup litestream-config` | Prints the Litestream config of section 16 to stdout; while `[replication] enabled` is false one line saying replication is off and how to turn it on, with no replicated database one line `no database is replicated`, both exit 0. An R2 entry that cannot be read is its failure line of ADR-0163 and exit 1. |
 | `paseka-backup replicate` | Runs `litestream replicate` on that config (section 16). |
-| `paseka-backup replica-restore DB OUTPUT [TIME]` | Runs `litestream restore` of the replicated DB into the absent OUTPUT at the RFC 3339 TIME, by default the latest position, then `PRAGMA integrity_check` on OUTPUT (section 16). |
+| `paseka-backup replica-restore DB OUTPUT [TIME]` | Runs `litestream restore` of the replicated DB into the absent OUTPUT at the RFC 3339 TIME, by default the latest position, then `PRAGMA integrity_check` and `PRAGMA wal_checkpoint(TRUNCATE)` on OUTPUT, which it leaves without `-wal` or `-shm` (section 16). |
 | `paseka-backup replica-watch` | The lag of each replica and the state of `paseka-backup-replicate.service`; the second bad check in a row exits 1, once per episode (section 16). |
 | `paseka-backup replica-check` | Restores each replica's latest position under the cache directory, checks it by size and removes it, after the spool's lock (section 16). |
 
@@ -568,6 +568,12 @@ plus 1, so 28 weeks read every pack once. The weekday and the week are those of 
 in UTC. A failed `forget` skips both checks, and a failed plain `check` skips the sampled data
 check, so that week's part is next read 28 weeks later.
 
+Amended 2026-12-14: before `forget`, `restic unlock` of the repository, without `--remove-all`,
+removes its stale locks only: those of a process of this host that no longer runs and those not
+refreshed within restic's stale timeout. A restic killed by a signal leaves its lock, and an
+exclusive one would make `forget` wait its `--retry-lock` out and fail. A failed `unlock` is one
+line `warning: unlock <repo>: <reason>; forget runs anyway` and fails nothing.
+
 ### 10. Restore
 
 - `restore REPO TARGET [SNAPSHOT]` (default `latest` of the host and tag) restores into an absent
@@ -584,7 +590,7 @@ check, so that week's part is next read 28 weeks later.
   1 with one line. PATH goes to `--include` with each `*`, `?`, `[` and `\` escaped by `\`, which
   restic's filter (`filepath.Match` per path component) reads as that character, so the pattern
   matches PATH alone.
-- `restore`, `restore-test`, the snapshot listing of `restore-test` and `init`'s probe
+- `snapshots`, `restore`, `restore-test`, the snapshot listing of `restore-test` and `init`'s probe
   `restic cat config` take a non-exclusive lock and pass `--retry-lock 10m`, as the run's commands
   do, so they wait out the weekly prune's exclusive lock of the same repository.
 
@@ -917,7 +923,10 @@ real daily change; Litestream ships only the WAL frames written since its last s
   the bootstrap in the same step (`docs/runbooks/backup-restore.md` part 9).
 - `replica-restore DB OUTPUT [TIME]`: DB is one of the replicated paths, OUTPUT absent, TIME RFC
   3339, each refused with one line otherwise. It runs `litestream restore -config <file> -o OUTPUT
-  [-timestamp TIME] DB` and then `PRAGMA integrity_check` on OUTPUT, printing
+  [-timestamp TIME] DB`, then `PRAGMA integrity_check` and `PRAGMA wal_checkpoint(TRUNCATE)` on
+  one connection to OUTPUT, closed with its error a failure. A `-wal` that still holds frames is a
+  failure; an empty one and the `-shm` are removed, so OUTPUT alone holds the database and can be
+  moved into place. It prints
   `replica-restore: DB -> OUTPUT (latest|at TIME): integrity_check ok`. Litestream 0.3 answers
   `no matching backups found` when no generation spans TIME; when TIME is at or after the latest
   `end` of `litestream generations`, the replica's last segment, the latest position is the state
