@@ -116,9 +116,9 @@
   "C14": {
     "file": "c14-bug-report.schema.json",
     "kind": "json-schema",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "status": "draft",
     "title": "Bug report",
-    "source": "ADR-0127, ADR-0131"
+    "source": "ADR-0127, ADR-0131, ADR-0097"
   }
 }

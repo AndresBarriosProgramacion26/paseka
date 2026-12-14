@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C14 0.2.0
+- A report may tell one failure of a paseka unit (additive, ADR-0127 section 8.10, ADR-0097
+  section 6): `Context` gains `unit`, a `UnitFailure` with `unit` (`UnitName`: one of paseka's own
+  service names or `other`), `result` (`UnitResult`: the service manager's result from a fixed set
+  or `other`), `class` (`UnitErrorClass`: a fixed set ending in `unknown`) and `signature` (16 hex
+  digits of the sha256 of the three). `Context` holds exactly one of `case` and `unit` (`oneOf`),
+  so `case` is no longer listed in `required`; a turn's report is unchanged. A unit failure's
+  report has a title code writes from `unit`, no other words, no journal lines, errors or messages.
+  Fixtures `Report.unit_failed`, `Context.case_and_unit`, `Context.neither_case_nor_unit`,
+  `UnitFailure.extra_journal`, `UnitFailure.template_instance` and `UnitFailure.free_result`.
+
 ## C7 0.22.0
 - `ProposeRequest.valid_from`, `valid_to` and `observed_at` and `Fact.valid_from` and `valid_to`
   lose `minimum: 0` (breaking, ADR-0046 section 2, ADR-0078 section 3): a date before 1970, such
