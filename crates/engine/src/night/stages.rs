@@ -9,6 +9,7 @@ mod merge;
 
 pub use merge::{Pass, PassTotals, merge_pass};
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -18,8 +19,8 @@ use serde_json::{Value, json};
 use crate::config::{self, Setting};
 use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
-    self, About, CallError, Candidate, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model, Reply,
-    SEED_SYSTEM,
+    self, About, CallError, Candidate, Dropped, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model,
+    Reply, SEED_SYSTEM, Seed,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
 use crate::night::render::{self, Part};
@@ -147,6 +148,8 @@ pub struct Totals {
     pub duplicate: u64,
     /// Calls whose answer was malformed twice, or did not fit the model.
     pub malformed: u64,
+    /// Candidates dropped from an answer for breaking their schema.
+    pub dropped: u64,
     /// Candidates about the assistant's own operation, dropped before the garden.
     pub screened_assistant: u64,
     /// Candidates about a person outside the owner's life, dropped before the garden.
@@ -240,7 +243,7 @@ impl Totals {
     #[must_use]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
         let mut line = format!(
-            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4} in {seconds:.0} s",
+            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4} in {seconds:.0} s",
             stop.word(),
             self.taken,
             self.proposed,
@@ -248,6 +251,7 @@ impl Totals {
             self.digest,
             self.refused,
             self.malformed,
+            self.dropped,
             self.cleared,
             self.sessions,
             self.waiting,
@@ -275,6 +279,7 @@ impl Totals {
             "refused": self.refused,
             "duplicate": self.duplicate,
             "malformed": self.malformed,
+            "dropped": self.dropped,
             "screened_assistant": self.screened_assistant,
             "screened_outsider": self.screened_outsider,
             "left": self.left,
@@ -724,7 +729,7 @@ impl Night<'_> {
         })?;
         let first = refs.first().cloned().unwrap_or_default();
         let last = refs.last().cloned().unwrap_or_default();
-        let candidates = match answer {
+        let Seed { records, dropped } = match answer {
             Extracted::Failed(MAX_TOKENS) if batch.len() > 1 => {
                 self.totals.split += 1;
                 self.line(
@@ -751,12 +756,12 @@ impl Night<'_> {
                 )?;
                 return Ok(None);
             }
-            Extracted::Answer(candidates) => candidates,
+            Extracted::Answer(seed) => seed,
         };
         self.totals.taken += batch.len() as u64;
         let items: Vec<SeedbedDoneItem> = batch
             .iter()
-            .zip(candidates)
+            .zip(records)
             .map(|(record, candidates)| SeedbedDoneItem {
                 r#ref: record.r#ref.clone(),
                 candidates: Some(
@@ -772,12 +777,12 @@ impl Night<'_> {
             .map(|i| i.candidates.as_ref().map_or(0, Vec::len))
             .sum();
         let stats = self.done(garden, &items)?;
-        self.line(
-            &json!({"type": "seedbed", "records": batch.len(), "first": first,
+        let mut line = json!({"type": "seedbed", "records": batch.len(), "first": first,
             "last": last, "outcome": "done", "candidates": count, "outcomes": stats,
             "attempts": attempts, "tokens_in": usage.0, "tokens_out": usage.1,
-            "usd": usage.2}),
-        )?;
+            "usd": usage.2});
+        self.drops(&mut line, &dropped);
+        self.line(&line)?;
         Ok(None)
     }
 
@@ -806,6 +811,14 @@ impl Night<'_> {
         )
     }
 
+    /// Counts `dropped` and lists it on the report `line` when there is any.
+    fn drops(&mut self, line: &mut Value, dropped: &[Dropped]) {
+        if !dropped.is_empty() {
+            self.totals.dropped += dropped.len() as u64;
+            line["dropped"] = dropped.iter().map(Dropped::json).collect();
+        }
+    }
+
     fn dry_seedbed(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut estimate = Estimate::default();
@@ -827,7 +840,8 @@ impl Night<'_> {
 
     /// One extraction of `prompt` under `system`, asked once more when the answer is malformed;
     /// with the attempts and the tokens in, out and USD of all of them. With `split`, an answer
-    /// that hits `max_tokens` fails at once instead of being asked again.
+    /// that hits `max_tokens` fails at once instead of being asked again. In stages a and c, an
+    /// answer that breaks the schema is asked again with a line naming the parse error.
     fn extract<T>(
         &mut self,
         system: &str,
@@ -835,10 +849,11 @@ impl Night<'_> {
         split: bool,
         parse: impl Fn(&str) -> Result<T, extract::Malformed>,
     ) -> Result<(Extracted<T>, u32, Usage), Fail> {
-        let estimate = estimate_tokens(system) + estimate_tokens(prompt);
+        let mut prompt = Cow::Borrowed(prompt);
         let mut usage = (0, 0, 0.0);
         let mut why = "";
         for attempt in 1..=2 {
+            let estimate = estimate_tokens(system) + estimate_tokens(&prompt);
             let cost = self.settings.prices.input_cost(estimate);
             if !self.spending().allows(cost) {
                 if attempt == 1 {
@@ -849,7 +864,7 @@ impl Night<'_> {
             let Some(model) = self.model.as_deref_mut() else {
                 return Err("no model".to_owned());
             };
-            let reply = match model.call(system, prompt) {
+            let reply = match model.call(system, &prompt) {
                 Ok(reply) => reply,
                 Err(CallError::TooLong(_)) => {
                     return Ok((Extracted::Failed("too long for the model"), attempt, usage));
@@ -886,6 +901,9 @@ impl Night<'_> {
             match parse(&reply.text) {
                 Ok(answer) => return Ok((Extracted::Answer(answer), attempt, usage)),
                 Err(e) => why = e,
+            }
+            if attempt == 1 && self.spender == Spender::Extraction {
+                prompt = Cow::Owned(extract::retry_prompt(&prompt, why));
             }
         }
         Ok((Extracted::Failed(why), 2, usage))
@@ -1330,6 +1348,7 @@ impl Night<'_> {
         let History {
             summary,
             candidates,
+            dropped,
         } = match answer {
             Extracted::OverBudget => return Ok(Sent::OverBudget),
             Extracted::Failed(why) => {
@@ -1389,6 +1408,7 @@ impl Night<'_> {
         line["candidates"] = candidates.len().into();
         line["refused_at_propose"] = refused.into();
         line["outcomes"] = stats;
+        self.drops(&mut line, &dropped);
         self.line(&line)?;
         Ok(Sent::Done)
     }

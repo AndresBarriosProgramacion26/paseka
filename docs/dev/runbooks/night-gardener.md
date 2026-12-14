@@ -100,11 +100,11 @@ journalctl --user -u paseka-night -n 5
 
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
-cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report <file>`. `<stop>`
-is `done`; `done_with_failures` when every stage ran to its end but `waiting` sessions or parts
-of the history failed and are tried again on the next runs; or `spend_limit` when the budget ran
-out first. All three are clean ends with exit 0. `failed` (exit 1) names the daemon or the
-gateway error; what was done before it stays done.
+dropped <n> cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report
+<file>`. `<stop>` is `done`; `done_with_failures` when every stage ran to its end but `waiting`
+sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
+when the budget ran out first. All three are clean ends with exit 0. `failed` (exit 1) names the
+daemon or the gateway error; what was done before it stays done.
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
@@ -130,7 +130,11 @@ last `total` line:
   failed nights (the cursor drops it; its items stay in the archive). A `left` session does not
   stop the run: the walk goes on with the next session, and the session is tried again first on
   each later run.
+- `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
+  their schema, each with `why`, `key` and `value` (a number or a short word such as
+  an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
+  `dropped` the candidates dropped for breaking their schema,
   `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
