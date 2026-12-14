@@ -5,6 +5,11 @@
 
 mod support;
 
+use std::path::Path;
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::Duration;
+
 use paseka_garden::api::Garden;
 use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
 use paseka_garden::judge;
@@ -13,8 +18,8 @@ use paseka_garden::search::Basis;
 use paseka_garden::store::{MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
 use support::{
-    OWNER_ALIASES, OWNER_NAME, address, bulk_import, cand, cand_of, entity, fact, lexical_garden,
-    observed, owner_garden, people_store, seed_record,
+    OWNER_ALIASES, OWNER_NAME, Scratch, address, bulk_import, cand, cand_of, entity, fact,
+    lexical_garden, observed, owner_garden, people_store, seed_record,
 };
 
 fn accepted(o: &Outcome) -> FactId {
@@ -1602,6 +1607,115 @@ fn a_failed_model_check_puts_the_facts_hinted_since_back_to_waiting() {
     assert_eq!(hints_of(&store, &late), []);
     let edge = Edge::new(&mut store, EdgeConfig::default());
     assert_eq!(edge.digest(10).unwrap(), []);
+}
+
+/// One-fact entities sharing the name of the new fact's entity in [`namesakes`].
+const NAMESAKES: usize = 400;
+
+/// A file store at `path` with [`NAMESAKES`] person entities named "Dana Sample", one fact
+/// each, then a new fact about the first one queued by the edge; the new fact.
+fn namesakes(path: &Path) -> FactId {
+    let mut store = Store::open(path).unwrap();
+    store
+        .atomically(|s| {
+            for i in 0..NAMESAKES {
+                let id = format!("dana-{i}");
+                s.upsert_entity_unresolved(&entity(&id, EntityKind::Person, "Dana Sample", &[]))?;
+                s.insert_fact(&fact(
+                    &format!("f-dana-{i}"),
+                    &id,
+                    &format!("Dana Sample keeps bees in hive {i}."),
+                    10,
+                    10,
+                ))?;
+            }
+            Ok::<_, paseka_garden::store::StoreError>(())
+        })
+        .unwrap();
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    accepted(
+        &edge
+            .propose(&cand("dana-0", "Dana Sample keeps bees."), 20)
+            .unwrap(),
+    )
+}
+
+/// A second connection to the store at `path` that never waits for the write lock.
+fn impatient(path: &Path) -> Store {
+    let other = Store::open(path).unwrap();
+    other.conn().busy_timeout(Duration::ZERO).unwrap();
+    other
+}
+
+/// Runs the lexical hint of `id` on the store at `path` on its own thread and, once the hint
+/// has been under way for a moment, `meanwhile` on this one; what `meanwhile` answered, whether
+/// the hint was still running after it, and what the hint answered.
+fn during_hint<T>(path: &Path, id: &FactId, meanwhile: impl FnOnce() -> T) -> (T, bool, Hinted) {
+    let mut store = Store::open(path).unwrap();
+    let id = id.clone();
+    let start = Arc::new(Barrier::new(2));
+    let hinting = thread::spawn({
+        let start = Arc::clone(&start);
+        move || {
+            let mut edge = Edge::new(&mut store, EdgeConfig::default());
+            start.wait();
+            edge.hint(&id, None, 40).unwrap()
+        }
+    });
+    start.wait();
+    thread::sleep(Duration::from_millis(5));
+    let answered = meanwhile();
+    let running = !hinting.is_finished();
+    (answered, running, hinting.join().unwrap())
+}
+
+/// While a hint's retrieval reads the facts of many entities sharing a name, a write through a
+/// second connection to the store's file takes the lock at once, and the hint still gets its
+/// hints afterwards.
+#[test]
+fn a_hint_retrieval_leaves_the_store_open_to_another_writer() {
+    let scratch = Scratch::new();
+    let new = namesakes(&scratch.store());
+    let other = impatient(&scratch.store());
+    other
+        .conn()
+        .execute_batch("CREATE TABLE probe (n INTEGER)")
+        .unwrap();
+    let (wrote, running, hinted) = during_hint(&scratch.store(), &new, || {
+        other.conn().execute("INSERT INTO probe (n) VALUES (1)", [])
+    });
+    assert_eq!(wrote.unwrap(), 1, "the write did not wait for the hint");
+    assert!(running, "the write landed while the hint was retrieving");
+    let Hinted::Hints(hints, Basis::Lexical) = hinted else {
+        panic!("lexical hints expected, got {hinted:?}");
+    };
+    assert_eq!(hints.len(), 5);
+    assert_eq!(hints_of(&other, &new).len(), 5);
+    assert_eq!(state_of(&other, &new).as_deref(), Some("hinted"));
+}
+
+/// A queue row resolved by another connection while the hint retrieves leaves the hint with
+/// nothing to write: it answers `Gone` and stores no hints.
+#[test]
+fn a_row_resolved_during_the_retrieval_gets_no_hints() {
+    let scratch = Scratch::new();
+    let new = namesakes(&scratch.store());
+    let other = impatient(&scratch.store());
+    let (resolved, running, hinted) = during_hint(&scratch.store(), &new, || {
+        other.conn().execute(
+            "DELETE FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
+            [&new.0],
+        )
+    });
+    assert_eq!(resolved.unwrap(), 1, "the row was resolved while it waited");
+    assert!(
+        running,
+        "the row was resolved while the hint was retrieving"
+    );
+    assert_eq!(hinted, Hinted::Gone);
+    assert_eq!(hints_of(&other, &new), []);
+    assert_eq!(state_of(&other, &new), None);
+    assert_eq!(stat(&other, "hints_offered"), 0);
 }
 
 /// When the bulk imports below are written; the night processes them a second later.

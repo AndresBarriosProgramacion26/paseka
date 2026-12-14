@@ -206,8 +206,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   real model on the owner's corpus and gold set runs only outside the repository, by
   `docs/dev/runbooks/garden-gold.md` against the targets of ADR-0050.
 - The daemon `paseka-garden serve` is the only process that opens the live store; other modules
-  reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). Its settings come from
-  the `[garden]` keys of `paseka.toml` through `paseka_contracts::config`; a new key is a C9 change.
+  reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). A store, edge or search
+  failure of class `sqlite_busy` answers `503 busy`, any other failure of the garden
+  `500 store_failed`. Its settings come from the `[garden]` keys of `paseka.toml` through
+  `paseka_contracts::config`; a new key is a C9 change.
 - The daemon is a static musl binary and links no ONNX Runtime, built without `onnx` at the
   release profile's `"s"` by `cargo build --release --locked -p paseka-garden --bin paseka-garden
   --target x86_64-unknown-linux-musl` and held to the `paseka-garden` section of `ci/budgets.sh`;
@@ -312,7 +314,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   passage), else by the lexical ranking over those entities, at once without an embedder and `edge::HINT_WAIT` after the
   fact's recording while no helper is ready or its passage is skipped, computed by
   `reconcile_take` (`judge::hint_lexically`), never in the background, so a garden without an
-  embedder idles as before. The hints go into
+  embedder idles as before. The retrieval reads outside any unit of work; one unit then
+  re-checks that the row still waits and the fact is current, and only then the hints go into
   `reconcile_hint`, the row becomes `hinted`, and a fact with no such other fact leaves the queue.
   The worker never decides anything and never writes a digest item; there is no cosine
   threshold of any model. The selection eval `tests/reconcile_eval.rs` runs the frozen

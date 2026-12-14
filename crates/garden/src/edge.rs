@@ -77,6 +77,16 @@ pub enum Hinted {
     Gone,
 }
 
+/// What the reads of [`Edge::hint`] found before its unit of work.
+enum Found {
+    /// The fact does not wait.
+    NotWaiting,
+    /// The fact is no longer current.
+    Superseded,
+    /// Its nearest facts, nearest first, and their basis.
+    Nearest(Vec<FactId>, search::Basis),
+}
+
 /// Why a candidate was refused. Refused candidates are never stored or logged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
@@ -709,14 +719,18 @@ impl<'a> Edge<'a> {
             .map(FactId))
     }
 
-    /// Gives the waiting fact `id` its hints at `now` in one unit of work (ADR-0096 section 1):
-    /// the [`HINTS`] current facts of its entity and of the entities sharing its name nearest to
-    /// it ([`search::nearest`], dense under `model` when the fact has a vector of it, else
+    /// Gives the waiting fact `id` its hints at `now` (ADR-0096 section 1): the [`HINTS`]
+    /// current facts of its entity and of the entities sharing its name nearest to it
+    /// ([`search::nearest`], dense under `model` when the fact has a vector of it, else
     /// lexical), other than facts of its own entity queued after it, which are weighed when they
     /// are judged themselves, and other than the facts an undo kept apart from it. They are
     /// stored in `reconcile_hint` and the row waits `hinted` for the judge; a fact with no such
     /// fact leaves the queue, as does one no longer current. Nothing is decided here and no
     /// digest item is written.
+    ///
+    /// The retrieval reads without holding the write lock; the one unit of work that writes
+    /// re-checks that the row still waits and the fact is still current, else it answers
+    /// [`Hinted::Gone`] as if the change had come first.
     ///
     /// # Errors
     ///
@@ -727,46 +741,32 @@ impl<'a> Edge<'a> {
         model: Option<&str>,
         now: UnixTime,
     ) -> Result<Hinted, EdgeError> {
+        let found = match self.nearest_of(id, model, now)? {
+            Found::NotWaiting => return Ok(Hinted::Gone),
+            found => found,
+        };
         self.store.atomically(|store| {
             let conn = store.conn();
-            let Some(place) = conn
+            let waiting = conn
                 .query_row(
-                    "SELECT rowid FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
+                    "SELECT 1 FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
                     [&id.0],
-                    |r| r.get::<_, i64>(0),
+                    |_| Ok(()),
                 )
-                .optional()?
-            else {
+                .optional()?;
+            if waiting.is_none() {
                 return Ok(Hinted::Gone);
-            };
+            }
             let fact = store
                 .fact(id)?
                 .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
-            if fact.superseded_at.is_some() {
-                conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
-                return Ok(Hinted::Gone);
-            }
-            let at = match fact.valid_to {
-                Some(end) if end <= now => end - 1,
-                _ => now,
-            }
-            .max(fact.valid_from);
-            let mut skipped: HashSet<String> = conn
-                .prepare(
-                    "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
-                     WHERE q.rowid > ?1 AND f.entity = ?2",
-                )?
-                .query_map(params![place, fact.entity.0], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            let mut kept = conn.prepare(
-                "SELECT b FROM reconcile_kept WHERE a = ?1 UNION SELECT a FROM reconcile_kept WHERE b = ?1",
-            )?;
-            for other in kept.query_map([&id.0], |r| r.get::<_, String>(0))? {
-                skipped.insert(other?);
-            }
-            drop(kept);
-            let skip = |other: &FactId| skipped.contains(&other.0);
-            let (hints, basis) = search::nearest(store, &fact, model, HINTS, at, now, &skip)?;
+            let (hints, basis) = match found {
+                Found::Nearest(hints, basis) if fact.superseded_at.is_none() => (hints, basis),
+                _ => {
+                    conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
+                    return Ok(Hinted::Gone);
+                }
+            };
             if hints.is_empty() {
                 conn.execute("DELETE FROM reconcile_queue WHERE fact = ?1", [&id.0])?;
                 bump(conn, "without_hints", 1)?;
@@ -791,6 +791,55 @@ impl<'a> Edge<'a> {
             bump(conn, "hints_offered", hints.len())?;
             Ok(Hinted::Hints(hints, basis))
         })
+    }
+
+    /// The reads of [`Edge::hint`], outside any unit of work.
+    fn nearest_of(
+        &self,
+        id: &FactId,
+        model: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Found, EdgeError> {
+        let store = &*self.store;
+        let conn = store.conn();
+        let Some(place) = conn
+            .query_row(
+                "SELECT rowid FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
+                [&id.0],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(Found::NotWaiting);
+        };
+        let fact = store
+            .fact(id)?
+            .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))?;
+        if fact.superseded_at.is_some() {
+            return Ok(Found::Superseded);
+        }
+        let at = match fact.valid_to {
+            Some(end) if end <= now => end - 1,
+            _ => now,
+        }
+        .max(fact.valid_from);
+        let mut skipped: HashSet<String> = conn
+            .prepare(
+                "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
+                 WHERE q.rowid > ?1 AND f.entity = ?2",
+            )?
+            .query_map(params![place, fact.entity.0], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut kept = conn.prepare(
+            "SELECT b FROM reconcile_kept WHERE a = ?1 UNION SELECT a FROM reconcile_kept WHERE b = ?1",
+        )?;
+        for other in kept.query_map([&id.0], |r| r.get::<_, String>(0))? {
+            skipped.insert(other?);
+        }
+        drop(kept);
+        let skip = |other: &FactId| skipped.contains(&other.0);
+        let (hints, basis) = search::nearest(store, &fact, model, HINTS, at, now, &skip)?;
+        Ok(Found::Nearest(hints, basis))
     }
 
     fn reject(&mut self, reason: Rejection, now: UnixTime) -> Result<Outcome, EdgeError> {
