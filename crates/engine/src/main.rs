@@ -44,8 +44,8 @@ use paseka_engine::prompt::plugins as plugins_prompt;
 use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{self, Brain, Host};
 use paseka_engine::serve::{
-    self, Detach, Detaching, Drain, Ending, IdleCompaction, Input, Progress, PromptAnswer,
-    PromptCall, READ_TIMEOUT, Runner, Stopper, TurnCard,
+    self, Detach, Drain, Ending, IdleCompaction, Input, Progress, PromptAnswer, PromptCall,
+    READ_TIMEOUT, Runner, Stopper, TurnCard,
 };
 use paseka_engine::tools::plugins::{self, PluginHost};
 use paseka_engine::tools::redact::Redactor;
@@ -601,7 +601,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             env(config::OWNER_CALL_BUDGET.env),
             DEFAULT_OWNER_CALL_BUDGET,
         )?;
-        let detaching = detaching(&config)?;
+        let detaching = serve::detaching(&config, env(config::DETACH_AFTER.env))?;
         let language = config.language()?;
         let inbox = match config.path(config::INBOX_SOCKET, env(config::INBOX_SOCKET.env)) {
             Ok(inbox) => Some(inbox),
@@ -710,23 +710,6 @@ fn stop_on_signals(stopper: Stopper, writer: Writer) -> io::Result<()> {
             });
         })?;
     Ok(())
-}
-
-/// When `serve` detaches a top-level owner turn under the settings of `config`, with the
-/// hand-off in its install language; none when `engine.detach_after` turns it off.
-fn detaching(config: &Config) -> Result<Option<Detaching>, config::Error> {
-    let after = config.timeout(
-        config::DETACH_AFTER,
-        env(config::DETACH_AFTER.env),
-        serve::DEFAULT_DETACH_AFTER,
-    )?;
-    let Some(after) = after else {
-        return Ok(None);
-    };
-    Ok(Some(Detaching {
-        after,
-        hand_off: serve::hand_off(config.language()?).to_owned(),
-    }))
 }
 
 /// Writes the line of [`window::line`] for `configured` under the settings of `config` and the
