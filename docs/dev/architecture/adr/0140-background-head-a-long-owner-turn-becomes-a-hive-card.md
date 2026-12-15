@@ -223,9 +223,16 @@ is it going" from it and steers the turn through the card (section 6).
 - When a detached turn ends, the engine tells the hive with `hive_turn_ended` (C2, `turn_id` the
   turn's id; `hive.py turn-ended JOB`): the hive marks the active run of the `turn` card whose job
   is JOB due and wakes its dispatcher, whose next pass polls that run with `get` at once. A repeat
-  changes nothing; a job of no `turn` card and a run that already ended are refused. Polling stays
-  the fallback: without the notice (a failed call, no listening dispatcher) the dispatcher still
-  polls the run every `poll_s`.
+  changes nothing; a job of no `turn` card and a run that already ended are refused. The engine
+  calls it once per end, on the thread that ran the turn, right after the end is recorded in memory
+  and the journal, so `get` already answers the end, and outside the lanes lock; a run without an
+  answer that the engine runs once more (section 3) is no end and sends none. The turns the engine
+  ends `lost` at its start are told on a thread of their own, so the server starts without waiting.
+  Connecting to the hive and its answer each wait at most 5 s (`hive::TURN_ENDED_TIMEOUT`); the
+  call holds up no journal write, no turn of any session and no drain. A runtime without the `hive`
+  server, a refused call and a failed one each write one stderr line and change nothing else.
+  Polling stays the fallback: without the notice (a failed call, no listening dispatcher) the
+  dispatcher still polls the run every `poll_s`.
 - The standard handles reach the card, through the engine:
   - inspect shows the detached turn's state, step, elapsed time and last tool;
   - cancel interrupts the detached turn by its id (C6 `interrupt` gains a target turn) and the card
@@ -240,7 +247,8 @@ is it going" from it and steers the turn through the card (section 6).
   written as the card's result, and the hive delivers it to the owner inbox as one event, by the
   existing card-result path (kind `task_result`, idempotent by its event id).
 - The hive reads the result with the executor's `get` on the pass that follows the engine's end
-  notice (section 4), or, without one, on its next poll of the run within `poll_s`.
+  notice (section 4), sent for every end including `lost`, or, without one, on its next poll of the
+  run within `poll_s`.
 - The owner session's current head receives the event when the session is free and tells the owner
   the result, as it does for every card today. It does not run the task again unasked.
 - A result is delivered once: the card's result is written once, and a re-published event with the

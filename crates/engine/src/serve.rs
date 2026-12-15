@@ -244,19 +244,50 @@ pub fn background_block(turns: &[Background], language: Language) -> Option<Stri
 
 /// Ends `lost` with [`lost`] in `language` every detached turn `writer`'s journal holds as running
 /// (ADR-0140 section 3), one stderr line each: no turn survives the engine, and none runs again.
+/// The ids it ended, for [`tell_lost`].
 ///
 /// # Errors
 /// Those of [`Journal::lose_detached`].
-pub fn lose_detached(writer: &Writer, language: Language) -> Result<(), journal::Error> {
+pub fn lose_detached(writer: &Writer, language: Language) -> Result<Vec<String>, journal::Error> {
     let lost = writer.write(format_args!("lose_detached"), |journal| {
         journal.lose_detached(lost(language), now(), unix_now())
     })?;
-    for turn in lost {
+    for turn in &lost {
         eprintln!(
             "paseka-engine: detached turn {turn} ended lost: the engine stopped while it ran"
         );
     }
-    Ok(())
+    Ok(lost)
+}
+
+/// Tells the hive through `runner` of the end of each turn of `lost`, on a thread of its own so
+/// that the server starts without waiting for the hive (ADR-0140 section 4).
+pub fn tell_lost(runner: Arc<dyn Runner>, lost: Vec<String>) {
+    if lost.is_empty() {
+        return;
+    }
+    let count = lost.len();
+    let spawned = std::thread::Builder::new()
+        .name("tell-lost".into())
+        .spawn(move || {
+            for turn in &lost {
+                tell_ended(runner.as_ref(), turn);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("paseka-engine: hive not told of the end of {count} lost detached turns: {e}");
+    }
+}
+
+/// Tells the hive through `runner` that detached turn `turn` ended; a call that failed or was
+/// refused is said in one stderr line, and the hive's poll of the turn reads the end instead.
+fn tell_ended(runner: &dyn Runner, turn: &str) {
+    if let Err(e) = runner.turn_ended(turn) {
+        eprintln!(
+            "paseka-engine: hive not told of the end of detached turn {turn}: {}",
+            e.replace('\n', " ")
+        );
+    }
 }
 
 /// When `serve` detaches a top-level owner turn and what it says then (ADR-0140).
@@ -454,6 +485,15 @@ pub trait Runner: Send + Sync {
     /// # Errors
     /// The reason the card could not be withdrawn.
     fn withdraw_card(&self, _card: &str) -> Result<(), String> {
+        Err("this runtime reaches no hive".to_owned())
+    }
+
+    /// Tells the hive that detached turn `_turn` ended, so that it reads the turn's result at once
+    /// (ADR-0140 section 4). A runner without a hive tells none.
+    ///
+    /// # Errors
+    /// Why the hive was not told.
+    fn turn_ended(&self, _turn: &str) -> Result<(), String> {
         Err("this runtime reaches no hive".to_owned())
     }
 
@@ -2891,7 +2931,8 @@ fn drive(
 /// Ends the run of detached turn `id` that ended with `ending` at `ended`, on the thread that ran
 /// it (ADR-0140 section 3): a run [`unanswered`] runs once more on the owner's original message
 /// while the journal grants the turn that one run, and otherwise the turn ends `failed` with
-/// [`NO_ANSWER_TWICE`]; any other ending ends the turn as it is.
+/// [`NO_ANSWER_TWICE`]; any other ending ends the turn as it is. Once the end is recorded the
+/// hive is told of it, outside the lanes lock.
 fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f64) {
     loop {
         let mut lanes = lock(&shared.lanes);
@@ -2917,6 +2958,8 @@ fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f6
         }
         lanes.end_detached(&shared.writer, id, ending, ended);
         shared.appended.notify_all();
+        drop(lanes);
+        tell_ended(shared.runner.as_ref(), id);
         return;
     }
 }
