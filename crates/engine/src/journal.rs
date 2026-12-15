@@ -679,13 +679,26 @@ impl Journal {
         .collect()
     }
 
-    /// The usage the last step of session `session` reported; `None` without one.
+    /// The usage the last step of session `session` reported; `None` without one, or when the
+    /// live set ends in a compaction row, which a compaction after that step wrote.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::Json`] for a stored usage that is not a C4G `Usage`,
     /// or [`Error::Sqlite`].
     pub fn last_usage(&self, session: u64) -> Result<Option<Usage>, Error> {
         self.known(session)?;
+        let compacted_last = self
+            .conn
+            .query_row(
+                "SELECT origin FROM messages WHERE session=?1 AND active=1 ORDER BY seq DESC LIMIT 1",
+                [session.cast_signed()],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some_and(|origin| origin == MessageOrigin::Compaction.as_str());
+        if compacted_last {
+            return Ok(None);
+        }
         let usage = self
             .conn
             .query_row(

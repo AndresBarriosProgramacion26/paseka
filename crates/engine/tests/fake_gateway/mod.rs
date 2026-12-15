@@ -808,6 +808,17 @@ pub(crate) fn text_step(reply: &str) -> Answer {
     Answer::Events(vec![route(), text(reply), usage(3), stop(StopReason::End)])
 }
 
+/// A step that answers `reply`, reports a prompt of `input` tokens and stops at the end of the
+/// turn.
+pub(crate) fn text_step_of(reply: &str, input: u64) -> Answer {
+    Answer::Events(vec![
+        route(),
+        text(reply),
+        usage_of(input, 5),
+        stop(StopReason::End),
+    ])
+}
+
 pub(crate) fn text_block(text: &str) -> Block {
     serde_json::from_value(json!({"type": "text", "text": text})).expect("text block")
 }
