@@ -99,6 +99,11 @@ Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
   a later dated `raw` or `owner` fact also supersedes an open-ended earlier fact on a judge's
   `supersedes` (ADR-0096 section 2). No existing field changes meaning.
 
+## C9 0.33.1
+- Description of `engine.detach_after`: the default is 90 s, not 30 (ADR-0140 section 1), so a
+  turn that ends within a minute answers inline. Description only: the key and its type are
+  unchanged.
+
 ## C9 0.33.0
 - `[garden]` gains the optional table `[garden.owner]` (additive, ADR-0046 section 2): `name`, a
   non-empty string, and `aliases`, an array of strings. Set, the garden keeps one entity of id

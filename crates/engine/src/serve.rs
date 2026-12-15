@@ -29,6 +29,7 @@
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
@@ -62,6 +63,7 @@ use serde_json::Value;
 use crate::agent::empty::EMPTY_REPLY;
 use crate::agent::steer::{self, Pushed, Steers};
 use crate::agent::text_message;
+use crate::config::{self, Config};
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
 use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
@@ -91,7 +93,7 @@ pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// Largest `limit` of a `job_results` request and most jobs of a `jobs_done`.
 pub const MAX_JOB_RESULTS: u64 = 64;
 /// How long a top-level owner turn runs attached when `engine.detach_after` is unset.
-pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(30);
+pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(90);
 /// The hand-off of a detached turn in English, written without a model call.
 pub const HAND_OFF_EN: &str = "This will take a bit, I'm on it. \
     Feel free to keep writing, I'll send the answer here when it's ready.";
@@ -173,6 +175,25 @@ pub fn hand_off(language: Language) -> &'static str {
         Language::Ru => HAND_OFF_RU,
         Language::En => HAND_OFF_EN,
     }
+}
+
+/// When `serve` detaches a top-level owner turn under the settings of `config`, `env` being the
+/// value of `engine.detach_after`'s variable, with the hand-off in the install language; none
+/// when the setting turns it off.
+///
+/// # Errors
+/// [`config::Error`] of `engine.detach_after` or of the install language.
+pub fn detaching(
+    config: &Config,
+    env: Option<OsString>,
+) -> Result<Option<Detaching>, config::Error> {
+    let Some(after) = config.timeout(config::DETACH_AFTER, env, DEFAULT_DETACH_AFTER)? else {
+        return Ok(None);
+    };
+    Ok(Some(Detaching {
+        after,
+        hand_off: hand_off(config.language()?).to_owned(),
+    }))
 }
 
 /// The answer of a detached turn the engine stopped with it, in `language`.
