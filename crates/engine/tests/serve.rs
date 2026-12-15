@@ -3485,13 +3485,13 @@ fn turn_on_main(listed: RoutesAnswer, step: Answer) -> (TurnReport, TurnEvent) {
 
 #[test]
 fn a_refusal_stop_reports_the_refusal_and_ends_completed() {
-    let refused = Answer::Events(vec![
+    let step = Answer::Events(vec![
         route(),
         text("I cannot help with that."),
         usage(3),
         stop(StopReason::Refusal),
     ]);
-    let (report, end) = turn_on_main(main_pinned(Some("model-a")), refused);
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), step);
 
     let refusal = Some(ProviderSignals {
         refusal: Some(Refusal { category: None }),

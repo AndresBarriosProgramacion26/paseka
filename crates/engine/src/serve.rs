@@ -645,7 +645,7 @@ pub fn first_words(text: &str, max: usize) -> String {
 }
 
 /// How a turn ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ending {
     /// Its C6 outcome.
     pub outcome: TurnOutcome,
