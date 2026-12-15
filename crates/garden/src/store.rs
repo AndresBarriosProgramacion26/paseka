@@ -3716,7 +3716,7 @@ pub fn starting_domains() -> Result<Vec<Domain>, StoreError> {
 /// [`StoreError::Corrupt`] for malformed JSON, a missing slug or label, or a bad QID.
 pub fn parse_domains(json: &str) -> Result<Vec<Domain>, StoreError> {
     let bad = |what: String| StoreError::Corrupt(format!("domains: {what}"));
-    let v: Value = serde_json::from_str(json).map_err(|e| bad(e.to_string()))?;
+    let v: Value = serde_json::from_slice(json.as_bytes()).map_err(|e| bad(e.to_string()))?;
     let rows = v.as_array().ok_or_else(|| bad("not an array".into()))?;
     rows.iter()
         .enumerate()
@@ -4206,7 +4206,8 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
     };
     let bad = |what: &str| StoreError::Corrupt(format!("merge {id}: {what}"));
     let [from_aliases, into_aliases, repointed, rewritten, copies] = lists;
-    let copies: Vec<(String, String)> = serde_json::from_str(&copies).map_err(|_| bad("copies"))?;
+    let copies: Vec<(String, String)> =
+        serde_json::from_slice(copies.as_bytes()).map_err(|_| bad("copies"))?;
     Ok(Journal {
         record: MergeRecord {
             id,
@@ -4218,10 +4219,12 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
             undone_at,
         },
         from_name,
-        from_aliases: serde_json::from_str(&from_aliases).map_err(|_| bad("from_aliases"))?,
-        into_aliases: serde_json::from_str(&into_aliases).map_err(|_| bad("into_aliases"))?,
-        repointed: serde_json::from_str(&repointed).map_err(|_| bad("repointed"))?,
-        rewritten: serde_json::from_str(&rewritten).map_err(|_| bad("rewritten"))?,
+        from_aliases: serde_json::from_slice(from_aliases.as_bytes())
+            .map_err(|_| bad("from_aliases"))?,
+        into_aliases: serde_json::from_slice(into_aliases.as_bytes())
+            .map_err(|_| bad("into_aliases"))?,
+        repointed: serde_json::from_slice(repointed.as_bytes()).map_err(|_| bad("repointed"))?,
+        rewritten: serde_json::from_slice(rewritten.as_bytes()).map_err(|_| bad("rewritten"))?,
         copies: copies
             .into_iter()
             .map(|(f, c)| (FactId(f), FactId(c)))
@@ -4860,7 +4863,7 @@ fn query_seeds(
 fn decode_seed(raw: RawSeed) -> Result<SeedRecord, StoreError> {
     let bad = |what: &str| StoreError::Corrupt(format!("record {}: {what}", raw.seq));
     let candidate: c7::ProposeRequest =
-        serde_json::from_str(&raw.candidate).map_err(|_| bad("candidate"))?;
+        serde_json::from_slice(raw.candidate.as_bytes()).map_err(|_| bad("candidate"))?;
     let sensitivity = match (raw.sens.as_str(), &candidate.secret_ref) {
         ("public", None) => Sensitivity::Public,
         ("private", None) => Sensitivity::Private,
@@ -4871,7 +4874,10 @@ fn decode_seed(raw: RawSeed) -> Result<SeedRecord, StoreError> {
     };
     let processed = match (raw.processed_at, raw.outcome) {
         (None, None) => None,
-        (Some(at), Some(o)) => Some((at, serde_json::from_str(&o).map_err(|_| bad("outcome"))?)),
+        (Some(at), Some(o)) => Some((
+            at,
+            serde_json::from_slice(o.as_bytes()).map_err(|_| bad("outcome"))?,
+        )),
         _ => return Err(bad("processing")),
     };
     Ok(SeedRecord {
@@ -5009,7 +5015,7 @@ fn encode_attrs(a: &Attrs) -> Option<String> {
 }
 
 fn decode_attrs(s: &str) -> Option<Attrs> {
-    let v: Value = serde_json::from_str(s).ok()?;
+    let v: Value = serde_json::from_slice(s.as_bytes()).ok()?;
     let str_of = |k: &str| v.get(k)?.as_str().map(str::to_owned);
     match v.get("type")?.as_str()? {
         "place" => {
