@@ -856,6 +856,7 @@ impl Runner for Instantly {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -1868,6 +1869,7 @@ impl Runner for Lingering {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -1952,6 +1954,7 @@ impl Runner for Panicking {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -2044,6 +2047,7 @@ impl Runner for Deciding {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -2123,6 +2127,7 @@ impl Runner for Narrating {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -2581,6 +2586,7 @@ impl Runner for Sized {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -2656,6 +2662,7 @@ impl Runner for Reacting {
             }],
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -2732,6 +2739,7 @@ impl Runner for Carded {
             }],
             resets_at: None,
             tools_ran: Some(false),
+            idle_compaction: None,
         }
     }
 
@@ -2834,6 +2842,7 @@ impl Runner for Late {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: Some(false),
+            idle_compaction: None,
         }
     }
 
@@ -2917,6 +2926,7 @@ impl Runner for Spent {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 
@@ -2962,6 +2972,7 @@ impl Runner for Racing {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: Some(false),
+            idle_compaction: None,
         }
     }
 
@@ -3104,6 +3115,7 @@ impl Runner for Leaking {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }
@@ -3181,6 +3193,7 @@ impl Runner for Chatty {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            idle_compaction: None,
         }
     }
 }

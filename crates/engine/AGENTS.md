@@ -30,7 +30,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   one place that decides who may ask for urgent work: a tool call whose arguments set `urgent` to
   `true`, such as `hive_create`'s, is refused unless the turn is `Origin::TopLevelOwner`. An
   owner-designed addition, not a port.
-- Synchronous: no async runtime, no background threads or timers when idle.
+- Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
+  compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
+  session at the compaction threshold and ends with that compaction or the next turn's start.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and

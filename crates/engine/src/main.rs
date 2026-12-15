@@ -16,16 +16,17 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
-use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
+use paseka_contracts::generated::c4g::{CacheMode, Message, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use paseka_engine::compress::{self, Compaction, Compressor, Superseded, Window};
+use paseka_engine::compress::{self, Compaction, Compression, Compressor, Superseded, Window};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
@@ -43,8 +44,8 @@ use paseka_engine::prompt::plugins as plugins_prompt;
 use paseka_engine::prompt::store::{self as prompt_store, Seed};
 use paseka_engine::prompt::{self, Brain, Host};
 use paseka_engine::serve::{
-    self, Detach, Detaching, Drain, Ending, Input, Progress, PromptAnswer, PromptCall,
-    READ_TIMEOUT, Runner, Stopper, TurnCard,
+    self, Detach, Detaching, Drain, Ending, IdleCompaction, Input, Progress, PromptAnswer,
+    PromptCall, READ_TIMEOUT, Runner, Stopper, TurnCard,
 };
 use paseka_engine::tools::plugins::{self, PluginHost};
 use paseka_engine::tools::redact::Redactor;
@@ -785,7 +786,7 @@ impl Runner for Turns {
             jobs: self.jobs.as_ref(),
             detached: detach.detached(),
         });
-        let (outcome, result, resets_at, tools_ran) = match journaled(
+        let (outcome, result, resets_at, tools_ran, full) = match journaled(
             &self.config,
             (self.cache, owner),
             (&run, Some(detach)),
@@ -793,16 +794,16 @@ impl Runner for Turns {
             Some(interim),
             &self.pins,
         ) {
-            Ok(ran) => {
+            Ok((ran, full)) => {
                 let resets_at = match &ran.ended {
                     Ended::QuotaExhausted { error, .. } => error.resets_at,
                     _ => None,
                 };
                 let tools_ran = ran.tools_ran();
                 let (outcome, result) = answer(&ran);
-                (outcome, result, resets_at, Some(tools_ran))
+                (outcome, result, resets_at, Some(tools_ran), full)
             }
-            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None),
+            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None, None),
         };
         let reactions = run
             .reactions
@@ -821,7 +822,25 @@ impl Runner for Turns {
             reactions,
             resets_at,
             tools_ran,
+            idle_compaction: full.map(|session| IdleCompaction {
+                session,
+                after: compress::idle_compaction_delay(self.cache),
+            }),
         }
+    }
+
+    fn compact_idle(
+        &self,
+        session: u64,
+        interrupt: &Interrupt,
+    ) -> Result<Option<Vec<Message>>, String> {
+        idle_compaction(
+            &self.config,
+            (self.route.as_str(), self.cache, &self.pins),
+            session,
+            interrupt,
+        )
+        .map_err(|e| e.to_string())
     }
 
     fn draft_bug_report(
@@ -969,16 +988,17 @@ fn turn(
     pins: &Pins,
 ) -> Finish {
     match journaled(config, (cache, None), (run, None), interrupt, None, pins) {
-        Ok(outcome) => answer(&outcome),
+        Ok((outcome, _)) => answer(&outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
 }
 
 /// Runs one turn until `interrupt` fires, handing `interim` its interim texts, and appends it to
-/// the journal; its outcome, or an exit code and one stderr line for a failure before or after
-/// the loop. Every request of the turn, its compactions and its classifier calls carry `cache`;
-/// a top-level owner turn's tool calls run under `owner` and its journal home is seated in
-/// `detach`; the route's window comes from `pins`.
+/// the journal; its outcome with the journal session it ran in when the turn stayed attached and
+/// its last step's prompt reached the compaction threshold, or an exit code and one stderr line
+/// for a failure before or after the loop. Every request of the turn, its compactions and its
+/// classifier calls carry `cache`; a top-level owner turn's tool calls run under `owner` and its
+/// journal home is seated in `detach`; the route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -990,7 +1010,7 @@ fn journaled(
     interrupt: &Interrupt,
     interim: Option<&mut dyn FnMut(&str)>,
     pins: &Pins,
-) -> Result<Outcome, (u8, String)> {
+) -> Result<(Outcome, Option<u64>), (u8, String)> {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
     let socket = config
         .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
@@ -1142,6 +1162,7 @@ fn journaled(
             compressor: &mut compressor,
             window,
             clock: &unix_now,
+            detached: detach.map(Detach::detached),
         }),
         context: context.as_deref(),
         images: &paseka_engine::images::blocks(&run.images),
@@ -1172,7 +1193,62 @@ fn journaled(
     if let Some((client, offer)) = &offer {
         report_nudge(client, &offer.id, used, trace.as_ref());
     }
-    Ok(outcome)
+    let attached = !detach.is_some_and(|detach| detach.detached().load(Ordering::SeqCst));
+    let full = window
+        .filter(|window| attached && compressor.reached(window.threshold_tokens))
+        .map(|_| session.id);
+    Ok((outcome, full))
+}
+
+/// The compacted live set of journal session `session` under the settings of `config`, when the
+/// last step's prompt it stores reached the compaction threshold of the route the session runs
+/// on (its own, else the journal's default, else `configured`); the summary turn carries `cache`
+/// and stops at `interrupt`, and the route's window comes from `pins`. None when nothing is
+/// due, the route has no window, the compaction was skipped or the interrupt fired.
+fn idle_compaction(
+    config: &Config,
+    (configured, cache, pins): (&str, Option<CacheMode>, &Pins),
+    session: u64,
+    interrupt: &Interrupt,
+) -> Result<Option<Vec<Message>>, Box<dyn std::error::Error>> {
+    let socket = config.path(config::QB_SOCKET, env(config::QB_SOCKET.env))?;
+    let db = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+    let journal = Journal::open_read_only(&db)?;
+    let stored = journal.session_by_id(session)?;
+    let default = journal
+        .default_route(JOURNAL_WAIT)?
+        .unwrap_or_else(|| configured.to_owned());
+    let route = stored.route.as_ref().unwrap_or(&default);
+    let max_tokens = config
+        .route_positive(config::ROUTE_MAX_TOKENS, route, &env)?
+        .unwrap_or(MAX_TOKENS);
+    let context_length = context_length(config, &socket, route, pins)?;
+    let timezone = config.text(config::TIMEZONE, env(config::TIMEZONE.env))?;
+    let (compressor, window) = compressor(
+        config,
+        &socket,
+        (
+            owner_turn::redactor(config, &env),
+            zone(timezone.as_deref())?,
+        ),
+        (context_length, max_tokens, cache),
+        (&journal, session),
+    )?;
+    let Some(window) = window.filter(|window| compressor.reached(window.threshold_tokens)) else {
+        return Ok(None);
+    };
+    let mut compressor = compressor.with_journal(db, Superseded::default());
+    let live = journal.messages(session)?;
+    drop(journal);
+    match compressor.compress(&live, window, unix_now(), interrupt) {
+        Some(Compression::Compacted { messages, .. }) => Ok(Some(messages)),
+        Some(Compression::Aborted { reason }) => Err(format!(
+            "the summary turn failed: {}",
+            reason.as_deref().unwrap_or("cooling down after a failure")
+        )
+        .into()),
+        Some(Compression::Skipped(_)) | None => Ok(None),
+    }
 }
 
 /// The plugin host the agent turns plugins on and off through (ADR-0129, amendment of
