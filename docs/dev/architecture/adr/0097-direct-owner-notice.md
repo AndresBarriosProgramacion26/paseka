@@ -99,7 +99,7 @@ C1 only and never to the engine, and sends its notice in process through `notify
   - An event's id is not in `reported`: one notice of all the listed events.
   - No new id and `notice_at` is 24 h or more before `now`: the same notice again.
   - Otherwise no notice. After any answer `reported` holds the listed ids, so an event that left
-    `uncertain` is never named again and comes back as new.
+    `uncertain` is never counted again and comes back as new.
   - Any non-200 answer, an unreachable inbox, a timeout, a peer of another uid or an answer that
     is not an `UncertainList` within the limit: one "cannot read the inbox" notice when
     `fault_at` is absent or 24 h or more before `now`, then `fault_at = now`; `reported` and
@@ -108,11 +108,11 @@ C1 only and never to the engine, and sends its notice in process through `notify
     gives at most one such notice every 24 h.
   - A clock before the last notice makes that notice due again.
   - A failed send leaves the state as it was, so the next run sends the notice again.
-- The notice is plain text. The events notice starts `ulei inbox: <count> uncertain events, <k>
-  new. They may not have reached the agent.` (`1 uncertain event`; at 100 events `at least 100
-  uncertain events, the oldest listed`), then, after an empty line, one line per event, oldest
-  first: `<id> | <kind> | from <source> | <reason> | <yyyy-mm-dd HH:MM> UTC`, with ` | new` on a
-  new one. The fault notice is `ulei inbox: cannot read the inbox (<reason>); uncertain events,
+- The notice is plain text. The events notice is one sentence in the owner's language giving
+  the count and that the assistant did not settle the events: `The assistant did not settle
+  <count> background events whose delivery is unconfirmed.` (`1 background event`; at 100 events
+  `at least 100`). It names no event's id, kind, source, reason or time; the agent reads those in
+  the inbox. The fault notice is `paseka inbox: cannot read the inbox (<reason>); uncertain events,
   if any, are not known. This notice repeats every 24 h while it lasts.`, the reason naming the
   status and C1 error code or the socket failure. Neither carries a payload or the message of a
   C1 error, which may quote a stored row.
