@@ -441,7 +441,9 @@ def test_a_turn_that_ended_without_an_answer_blocks_its_card_and_publishes_one_f
     cfg, conn, d, clock = turns
     cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
     answer_turn(cfg, d, clock, text, failed=True)
-    reason = f"the owner's request got no answer: {text}"
+    reason = ("The owner's background request got no answer, and the owner has had no reply: answer the owner "
+              'now, doing the request or saying plainly that it failed. Do not settle this event silently. '
+              f'Last engine text: {text}')
     [run] = worker_runs(conn, cid)
     assert (run['status'], run['outcome'], run['error'], run['report']) == ('exited', 'unanswered', reason, text)
     card = api.card_row(conn, cid)

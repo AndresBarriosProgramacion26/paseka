@@ -40,6 +40,11 @@ STOP_GRACE_S = 60
 LIVE_STEER_GRACE_S = 90
 SEND_UNKNOWN = 'send_unknown'
 UNANSWERED = 'unanswered'  # run outcome: the engine's turn ended without an answer to the owner's request
+# The block reason of an unanswered turn card: the secretary reads it in the task_blocked event, and the inbox policy
+# would otherwise let it settle the event without a reply.
+UNANSWERED_REASON = ("The owner's background request got no answer, and the owner has had no reply: answer the owner "
+                     'now, doing the request or saying plainly that it failed. Do not settle this event silently. '
+                     'Last engine text: ')
 SCRIPT_DEFER_EXIT = 75  # EX_TEMPFAIL: the script asks to be run again later
 # An acceptance exits 0 true, any other code false, and UNKNOWN_EXIT «do not know» (the external system it asks is
 # unreachable). Unknown is no verdict: the card keeps its state and asks again after recheck_every, or UNKNOWN_RETRY_S
@@ -2645,8 +2650,7 @@ class Dispatcher:
             except (ValueError, KeyError, TypeError, OSError) as e:
                 self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
                 continue
-            outcome, error = ((UNANSWERED, f"the owner's request got no answer: {answer['text']}") if failed
-                              else ('ok', None))
+            outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
             self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
                               files=[Path(f).name for f in answer['files']])
         return n

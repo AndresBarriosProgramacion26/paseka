@@ -208,8 +208,9 @@ is it going" from it and steers the turn through the card (section 6).
   second `hive_register_turn` of the same turn sets them; without that route the first words stay.
 - The hive's executor `engine` runs `paseka-engine turn [--config PATH] VERB JOB [--json]`, JOB the
   detached turn's id, over C6: `get` exits 2 while the turn runs and, once it ended, 0 with
-  `{"text", "files": []}`, the answer or a fixed line of its outcome; `status` prints `state`,
-  `step`, `elapsed_s`, `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
+  `{"text", "files": [], "failed"}`, the answer, or a fixed line of its outcome with `failed` true
+  when the turn ended without an answer; `status` prints `state`, `step`, `elapsed_s`,
+  `last_tool`, `card` and `session`; `cancel` is `interrupt` with the turn;
   `rerun` is `rerun_detached`; `steer` reads the steer's text on stdin and is `steer_turn`
   (section 6), exit 0 once the text is queued or the turn holds it already and 1 when it is
   refused; `answer` reads the owner's answer on stdin and is `answer_detached` (section 11), exit 0
