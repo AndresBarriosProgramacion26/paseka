@@ -175,6 +175,15 @@ is it going" from it and steers the turn through the card (section 6).
   and its record that text as its answer. That result is delivered as any other, through the
   executor's `get`, so the owner always hears of it. A lost turn is never run again
   automatically: `rerun` refuses it.
+- A run of a detached turn that ends `completed` without an answer (none, a blank one, or the
+  `(empty)` stand-in of a model that kept answering nothing) does not end the turn. The engine runs
+  the turn once more, as a new turn of its background session with the owner's original message as
+  its input, and the turn stays running meanwhile, so the executor's `get` keeps exiting 2. The
+  turn's journal record keeps that it had this run (column `unanswered_rerun`, beside the fields of
+  C8 `Detached`), so a turn gets it once whatever restarts. When a run ends so a second time, the
+  turn ends `failed` with a fixed line saying the model gave no answer twice. `get` marks every
+  ended turn without an answer `failed`, and the hive ends its `turn` card as a failure, never
+  done (`hive-py/hive/RESULTS_AND_GATES.md`, Turn cards).
 
 ### 4. The card
 

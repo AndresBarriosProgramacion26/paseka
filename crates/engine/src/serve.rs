@@ -59,6 +59,7 @@ use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
 use serde_json::Value;
 
+use crate::agent::empty::EMPTY_REPLY;
 use crate::agent::steer::{self, Pushed, Steers};
 use crate::agent::text_message;
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
@@ -107,6 +108,10 @@ const LOST_RU: &str = include_str!("lost.ru.txt");
 /// The input of a run again of a detached turn an `interrupt` stopped, in its background session.
 pub const RERUN_PROMPT: &str = "Your run of this task was stopped before it finished. Continue the \
     task from where it stopped, without repeating the steps already done, and finish it.";
+/// The line of a detached turn whose run on the owner's message and one run again of it both
+/// ended `completed` without an answer; the turn ends `failed` (ADR-0140 section 3).
+pub const NO_ANSWER_TWICE: &str =
+    "The model gave no answer to the owner's message twice, in its run and in one run again.";
 /// Most characters of the first-words title of a turn's card.
 pub const TITLE_CHARS: usize = 80;
 /// Most characters of the first-words description of a turn's card.
@@ -961,6 +966,26 @@ impl Lanes {
         }
     }
 
+    /// The run once more of the running detached turn `turn`, whose last run gave no answer, on
+    /// the owner's original message, when `writer`'s journal grants the turn its one such run;
+    /// none when it had that run already, the journal holds no record of it or the write failed,
+    /// said in one stderr line.
+    fn rerun_unanswered(&mut self, writer: &Writer, turn: &str) -> Option<Rerun> {
+        let detached = self.detached_by_id(turn)?;
+        match writer.write(format_args!("rerun_unanswered turn={turn}"), |journal| {
+            journal.rerun_unanswered(turn)
+        }) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(e) => {
+                eprintln!("paseka-engine: detached turn {turn} not run again: {e}");
+                return None;
+            }
+        }
+        let prompt = detached.input.request.prompt.clone();
+        Some(detached.again(&prompt))
+    }
+
     /// The state of the turn `request` names and its events after `after`; none while the
     /// request of `ticket` is the turn's latest and the turn has no such event yet but may. A
     /// queued turn the drain handed back has the C6 error [`HANDED_BACK`] instead.
@@ -1266,7 +1291,39 @@ struct Detached {
     input: Input,
 }
 
+/// A run again of a detached turn: its input and the interrupt and detach it runs under.
+struct Rerun {
+    input: Input,
+    interrupt: Interrupt,
+    detach: Arc<Detach>,
+}
+
 impl Detached {
+    /// The run again of this turn on `prompt` as a new turn of its background session, which
+    /// from now on its interrupt, progress and steers are.
+    fn again(&mut self, prompt: &str) -> Rerun {
+        let mut request = self.input.request.clone();
+        prompt.clone_into(&mut request.prompt);
+        request.new = None;
+        request.images = None;
+        let input = Input {
+            request,
+            sender: self.input.sender,
+            background: Some(self.record.background),
+        };
+        let detach = Arc::new(Detach::default());
+        detach.detached.store(true, Ordering::SeqCst);
+        detach.card.get_or_init(|| self.record.card.clone());
+        self.interrupt = Interrupt::new();
+        self.progress = Arc::clone(&detach.progress);
+        self.steers = Arc::clone(&detach.steers);
+        Rerun {
+            input,
+            interrupt: self.interrupt.clone(),
+            detach,
+        }
+    }
+
     /// `running` until it ends, then the report of an ended turn.
     fn report(&self) -> TurnReport {
         match &self.record.ending {
@@ -2588,19 +2645,6 @@ impl Server {
             (Some(_), Again::Rerun) => RERUN_PROMPT,
             (Some(_), Again::Answer(text)) => text,
         };
-        let mut request = detached.input.request.clone();
-        prompt.clone_into(&mut request.prompt);
-        request.new = None;
-        request.images = None;
-        let input = Input {
-            request,
-            sender: detached.input.sender,
-            background: Some(detached.record.background),
-        };
-        let detach = Arc::new(Detach::default());
-        detach.detached.store(true, Ordering::SeqCst);
-        detach.card.get_or_init(|| detached.record.card.clone());
-        let interrupt = Interrupt::new();
         // Before the run starts, which journals its end with its last append.
         match self
             .shared
@@ -2614,12 +2658,17 @@ impl Server {
                 eprintln!("paseka-engine: run again of detached turn {turn} not journaled: {e}");
             }
         }
+        let rerun = detached.again(prompt);
         let (shared, id) = (Arc::clone(&self.shared), turn.to_owned());
-        let (run_detach, run_interrupt) = (Arc::clone(&detach), interrupt.clone());
         let spawned = std::thread::Builder::new().spawn(move || {
-            let ending = run(&shared, &input, &run_interrupt, &run_detach, &mut |_| {});
-            lock(&shared.lanes).end_detached(&shared.writer, &id, ending, now());
-            shared.appended.notify_all();
+            let ending = run(
+                &shared,
+                &rerun.input,
+                &rerun.interrupt,
+                &rerun.detach,
+                &mut |_| {},
+            );
+            end_detached_run(&shared, &id, ending, now());
         });
         if spawned.is_err() {
             if let Some((_, ended)) = detached.record.ending {
@@ -2628,9 +2677,6 @@ impl Server {
             return Err(error(ErrorCode::Internal, "cannot start the turn"));
         }
         detached.record.ending = None;
-        detached.interrupt = interrupt;
-        detached.progress = Arc::clone(&detach.progress);
-        detached.steers = Arc::clone(&detach.steers);
         Ok(detached.status(now()))
     }
 }
@@ -2800,8 +2846,8 @@ fn drive(
         let mut guard = lock(&shared.lanes);
         let lanes = &mut *guard;
         if detach.detached.load(Ordering::SeqCst) {
-            lanes.end_detached(&shared.writer, &id, ending, ended);
-            shared.appended.notify_all();
+            drop(guard);
+            end_detached_run(shared, &id, ending, ended);
             return;
         }
         let draining = lanes.draining;
@@ -2840,6 +2886,50 @@ fn drive(
         };
         (id, input) = next;
     }
+}
+
+/// Ends the run of detached turn `id` that ended with `ending` at `ended`, on the thread that ran
+/// it (ADR-0140 section 3): a run [`unanswered`] runs once more on the owner's original message
+/// while the journal grants the turn that one run, and otherwise the turn ends `failed` with
+/// [`NO_ANSWER_TWICE`]; any other ending ends the turn as it is.
+fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f64) {
+    loop {
+        let mut lanes = lock(&shared.lanes);
+        if unanswered(&ending) {
+            if let Some(rerun) = lanes.rerun_unanswered(&shared.writer, id) {
+                drop(lanes);
+                ending = run(
+                    shared,
+                    &rerun.input,
+                    &rerun.interrupt,
+                    &rerun.detach,
+                    &mut |_| {},
+                );
+                ended = now();
+                continue;
+            }
+            ending = Ending {
+                outcome: TurnOutcome::Failed,
+                line: Some(NO_ANSWER_TWICE.to_owned()),
+                answer: None,
+                ..ending
+            };
+        }
+        lanes.end_detached(&shared.writer, id, ending, ended);
+        shared.appended.notify_all();
+        return;
+    }
+}
+
+/// Whether `ending` is a `completed` run without a usable answer: none, a blank one, or the
+/// `(empty)` stand-in of a model that kept answering nothing.
+fn unanswered(ending: &Ending) -> bool {
+    ending.outcome == TurnOutcome::Completed
+        && ending
+            .answer
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|answer| answer.is_empty() || answer == EMPTY_REPLY)
 }
 
 /// Compacts journal session `due.session` of lane `session` once the lane has stayed idle for

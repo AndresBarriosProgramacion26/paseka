@@ -1,7 +1,8 @@
 //! The detach of a long top-level owner turn in `paseka-engine serve` (ADR-0140) through the
 //! built binary on its C6 socket, its turns on the fake gateway: the `detached` event within the
 //! detach time and a second, the session's next turn at once, the detached turn run once to its
-//! end in its background session, the turns that stay attached, the owner call budget, the
+//! end in its background session, run once more on the owner's message when it ends without an
+//! answer and then ended `failed`, the turns that stay attached, the owner call budget, the
 //! marks of both turns, the journal answering for a detached turn after a restart, which ends it
 //! `lost`, and once memory keeps it no longer, the steer of a running turn by its id, and the
 //! "now in the background" block of an owner turn while a detached turn of its session runs.
@@ -24,8 +25,8 @@ use c6_wire::{
     submit, turn_events, until_over,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, error_event, gateway_error, last_user_texts, request,
-    route, stop, text, text_step, tool_step, turns, usage,
+    Answer, FakeGateway, Scratch, call, empty_step, error_event, gateway_error, last_user_texts,
+    request, route, stop, text, text_step, tool_step, turns, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
@@ -35,7 +36,9 @@ use paseka_contracts::generated::c4g::{
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::agent::steer;
 use paseka_engine::journal::Journal;
-use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, RERUN_PROMPT, lost};
+use paseka_engine::serve::{
+    HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, lost,
+};
 use serde_json::{Value, json};
 
 /// The detach time of every engine of these tests but the ones that turn it off.
@@ -876,20 +879,26 @@ fn the_client_s_status_cancel_rerun_and_get_reach_only_the_detached_turn_they_na
     );
     assert_eq!(
         got(&dir, &a),
-        json!({"text": "The task was stopped before it finished.", "files": []})
+        json!({"text": "The task was stopped before it finished.", "files": [], "failed": true})
     );
     assert_eq!(report(s, SESSION, &b).state, TurnState::Running);
     assert_eq!(client(&dir, "get", &b).0, 2);
 
     assert_eq!(client(&dir, "rerun", &a).0, 0);
     assert_eq!(ended(s, SESSION, &a).outcome, Some(TurnOutcome::Completed));
-    assert_eq!(got(&dir, &a), json!({"text": "A is done.", "files": []}));
+    assert_eq!(
+        got(&dir, &a),
+        json!({"text": "A is done.", "files": [], "failed": false})
+    );
     assert_eq!(client(&dir, "get", &b).0, 2);
     assert_eq!(client(&dir, "send", &b).0, 1);
     assert_eq!(client(&dir, "rerun", &b).0, 1);
     fake.release();
     assert_eq!(ended(s, SESSION, &b).outcome, Some(TurnOutcome::Completed));
-    assert_eq!(got(&dir, &b), json!({"text": "B is done.", "files": []}));
+    assert_eq!(
+        got(&dir, &b),
+        json!({"text": "B is done.", "files": [], "failed": false})
+    );
 
     let background = texts(&journal(&dir), 2);
     assert_eq!(
@@ -899,6 +908,59 @@ fn the_client_s_status_cancel_rerun_and_get_reach_only_the_detached_turn_they_na
             said(2, "assistant", "A is done."),
         ]
     );
+}
+
+/// A model step with no text and no output token, answered once released.
+fn held_empty() -> Answer {
+    Answer::Held(vec![route(), usage(0), stop(StopReason::End)])
+}
+
+#[test]
+fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_ends_failed() {
+    let empty = || empty_step(vec![usage(0)]);
+    let (fake, dir, engine, _hive) = engine(
+        vec![held_empty(), empty(), held_empty(), empty()],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let turn = owner(s, "Plant the seedlings.");
+    until_detached(s, SESSION, &turn);
+    fake.release();
+
+    assert!(fake.wait_hanging("s2-t2-"));
+    assert_eq!(client(&dir, "get", &turn).0, 2);
+    assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
+    fake.release();
+    assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
+
+    let line = format!("The task ended without an answer (failed): {NO_ANSWER_TWICE}");
+    assert_eq!(report(s, SESSION, &turn).outcome, Some(TurnOutcome::Failed));
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": line, "files": [], "failed": true})
+    );
+    assert_eq!(turns(&fake).len(), 4);
+    assert_eq!(
+        texts(&journal(&dir), 2),
+        [
+            said(1, "user", "Plant the seedlings."),
+            said(1, "assistant", "(empty)"),
+            said(2, "user", "Plant the seedlings."),
+            said(2, "assistant", "(empty)"),
+        ]
+    );
+    let record = journal(&dir).detached(&turn).unwrap().unwrap();
+    assert_eq!(
+        (
+            serde_json::to_value(record.outcome).unwrap(),
+            record.line.as_deref(),
+            record.answer
+        ),
+        (json!("failed"), Some(NO_ANSWER_TWICE), None)
+    );
+    let mut writer = Journal::open(&dir.path("journal.sqlite3")).unwrap();
+    assert!(!writer.rerun_unanswered(&turn).unwrap());
 }
 
 #[test]
@@ -971,7 +1033,7 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
 
     let config = dir.path("paseka.toml");
     let restarted = start(&dir.0, &config);
-    let answer = json!({"text": lost(Language::Ru), "files": []});
+    let answer = json!({"text": lost(Language::Ru), "files": [], "failed": false});
     assert_eq!(got(&dir, &turn), answer);
     let (code, out) = client(&dir, "status", &turn);
     assert_eq!(code, 0, "{out}");
@@ -1046,7 +1108,7 @@ fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answe
     assert_eq!(evicted.len(), 1);
     assert_eq!(
         got(&dir, evicted[0]),
-        json!({"text": "The answer.", "files": []})
+        json!({"text": "The answer.", "files": [], "failed": false})
     );
 }
 
@@ -1477,7 +1539,10 @@ fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_ses
         ended(s, SESSION, &turn).outcome,
         Some(TurnOutcome::Completed)
     );
-    assert_eq!(got(&dir, &turn), json!({"text": QUESTION, "files": []}));
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": QUESTION, "files": [], "failed": false})
+    );
 
     assert_eq!(piped(&dir, "answer", &turn, ANSWER), (0, String::new()));
     assert_eq!(client(&dir, "get", &turn).0, 2);
@@ -1488,7 +1553,7 @@ fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_ses
     );
     assert_eq!(
         got(&dir, &turn),
-        json!({"text": "Planted in the north bed.", "files": []})
+        json!({"text": "Planted in the north bed.", "files": [], "failed": false})
     );
 
     let journal = journal(&dir);

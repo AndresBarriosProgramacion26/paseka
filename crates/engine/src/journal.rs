@@ -373,6 +373,7 @@ impl Journal {
             SCHEMA_VERSION => {}
             found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
+        detached::add_unanswered_rerun(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self { conn, busy })
