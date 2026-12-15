@@ -45,9 +45,9 @@ def calls(cfg):
     return [(c['cmd'], c['args']) for c in map(json.loads, path.read_text().splitlines())] if path.exists() else []
 
 
-def reply(cfg, job, text):
+def reply(cfg, job, text, failed=False):
     engine_state(cfg).mkdir(exist_ok=True)
-    (engine_state(cfg) / f'reply-{job}.json').write_text(json.dumps({'text': text, 'files': []}))
+    (engine_state(cfg) / f'reply-{job}.json').write_text(json.dumps({'text': text, 'files': [], 'failed': failed}))
 
 
 def register(monkeypatch, capsys, cfg, turn, title='first words', description='first words of the owner'):
@@ -384,6 +384,8 @@ def test_a_turn_whose_cancel_the_engine_refuses_is_reaped_past_its_timeout(turns
 STOPPED_TEXT = 'The task was stopped before it finished.'
 LOST_TEXT = ('The engine restarted while this task ran in the background, so it stopped before it finished. It will '
              'not run again by itself; ask again if it is still needed.')
+NO_ANSWER_TEXT = ("The task ended without an answer (failed): The model gave no answer to the owner's message twice, "
+                  'in its run and in one run again.')
 
 
 @pytest.fixture
@@ -399,9 +401,9 @@ def outbox(conn):
     return conn.execute('SELECT * FROM outbox ORDER BY created_at').fetchall()
 
 
-def answer_turn(cfg, d, clock, text):
-    """The engine client's `get` answers `text` for turn-7 and the next poll takes it."""
-    reply(cfg, 'turn-7', text)
+def answer_turn(cfg, d, clock, text, failed=False):
+    """The engine client's `get` answers `text`, marked `failed` or not, for turn-7 and the next poll takes it."""
+    reply(cfg, 'turn-7', text, failed)
     clock.offset += 61
     d.tick()
 
@@ -420,9 +422,7 @@ def assert_one_result(conn, adapter, cid, text):
     assert kinds_of(conn, cid, 'result_delivered') == []
 
 
-@pytest.mark.parametrize('text', ['The cheapest is 84 EUR on Tuesday.', STOPPED_TEXT, LOST_TEXT,
-                                  'The task ended without an answer (failed): synthetic gateway error'],
-                         ids=['answer', 'interrupted', 'lost', 'failed'])
+@pytest.mark.parametrize('text', ['The cheapest is 84 EUR on Tuesday.', LOST_TEXT], ids=['answer', 'lost'])
 def test_a_turns_answer_is_the_cards_result_and_one_task_result_published_once(turns, inbox, monkeypatch, capsys,
                                                                                text):
     cfg, conn, d, clock = turns
@@ -431,6 +431,32 @@ def test_a_turns_answer_is_the_cards_result_and_one_task_result_published_once(t
     card = api.card_row(conn, cid)
     assert (card['state'], card['result']) == ('done', text)
     assert_one_result(conn, inbox, cid, text)
+
+
+@pytest.mark.parametrize('text', [NO_ANSWER_TEXT, STOPPED_TEXT,
+                                  'The task ended without an answer (failed): synthetic gateway error'],
+                         ids=['no_answer_twice', 'interrupted', 'failed'])
+def test_a_turn_that_ended_without_an_answer_blocks_its_card_and_publishes_one_failure_result(
+        turns, inbox, monkeypatch, capsys, text):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    answer_turn(cfg, d, clock, text, failed=True)
+    reason = ("The owner's background request got no answer, and the owner has had no reply: answer the owner "
+              'now, doing the request or saying plainly that it failed. Do not settle this event silently. '
+              f'Last engine text: {text}')
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome'], run['error'], run['report']) == ('exited', 'unanswered', reason, text)
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['result'], card['block_reason']) == ('blocked', reason, reason)
+    [row] = outbox(conn)
+    assert (row['event_id'], row['kind']) == (f'hive:{cid}:blocked', 'task_blocked')
+    assert row['published_at'] is not None and row['error'] is None
+    payload = json.loads(row['payload'])
+    assert (payload['state'], payload['reason'], payload['report_excerpt'], payload['next_actor']) == (
+        'blocked', reason, text, 'secretary')
+    [event] = inbox.events
+    assert (event.kind, event.id) == ('task_blocked', row['event_id'])
+    assert d.active_runs('task') == 0
 
 
 def test_a_turn_cards_end_handled_twice_leaves_one_row_and_one_publication(turns, inbox, monkeypatch, capsys):

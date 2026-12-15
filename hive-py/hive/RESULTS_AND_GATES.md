@@ -272,8 +272,14 @@ and stops no run; the overload rule above may stop it on the next tick. The card
 the owner's words verbatim, its body the description and the details (owner session and turn).
 Registering the same turn again changes only the title and the description (event
 `turn_described`). The dispatcher never sends a turn card and never starts a head for it: it
-polls the run with `get` like any external run, and the answer is the card's result. The
-engine's notice that the turn ended, `hive.py turn-ended JOB`, takes no dispatch lock: it marks
+polls the run with `get` like any external run, and the answer is the card's result. When
+`get` marks its answer `failed`, the turn ended without an answer (ADR-0140 section 3: the
+engine's one run again on the owner's message gave none either, the turn failed, or an interrupt
+stopped it): the run ends `exited` with outcome `unanswered`, and the card blocks as for a failed
+round, published as `task_blocked` for the secretary. Its reason tells the secretary that the
+owner's request got no answer and the owner no reply, to answer the owner now (doing the request
+or saying plainly that it failed) and not to settle the event silently, and ends with the
+engine's text. The engine's notice that the turn ended, `hive.py turn-ended JOB`, takes no dispatch lock: it marks
 the active run of the turn card whose job is JOB due (`runs.end_notice`, event
 `turn_end_notice`, once per run) and wakes the daemon through the FIFO `dispatcher.wake` beside
 the store (`hive/wake.py`). The daemon waits `--interval` or until a byte arrives there, and a

@@ -162,7 +162,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   child session and appends the request and the fixed hand-off (`serve::hand_off`, by
   `engine.language`) to the owner session in one transaction; its events end with `detached`;
   its later interims, reactions and answer reach no stream, its ending only its
-  `serve::DetachedTurn` record; the session's next queued turn starts at once. Its hive card
+  `serve::DetachedTurn` record; the session's next queued turn starts at once. A run of it that
+  ends `completed` without an answer runs once more on the owner's message, once per turn as its
+  journal record's `unanswered_rerun` grants (`serve::end_detached_run`); a second such run ends
+  it `failed` (`serve::NO_ANSWER_TWICE`), which `turn get` marks `failed`. Its hive card
   (ADR-0140 section 4) is registered before the detach commits through `Runner::register_card`
   (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused registration leaves the
   turn attached and a lost race withdraws the card (`Runner::withdraw_card`); then

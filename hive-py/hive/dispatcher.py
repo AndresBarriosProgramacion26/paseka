@@ -39,6 +39,12 @@ STOP_GRACE_S = 60
 # A live head reads steer input only between tool calls; 45 s restarted heads mid-Bash.
 LIVE_STEER_GRACE_S = 90
 SEND_UNKNOWN = 'send_unknown'
+UNANSWERED = 'unanswered'  # run outcome: the engine's turn ended without an answer to the owner's request
+# The block reason of an unanswered turn card: the secretary reads it in the task_blocked event, and the inbox policy
+# would otherwise let it settle the event without a reply.
+UNANSWERED_REASON = ("The owner's background request got no answer, and the owner has had no reply: answer the owner "
+                     'now, doing the request or saying plainly that it failed. Do not settle this event silently. '
+                     'Last engine text: ')
 SCRIPT_DEFER_EXIT = 75  # EX_TEMPFAIL: the script asks to be run again later
 # An acceptance exits 0 true, any other code false, and UNKNOWN_EXIT «do not know» (the external system it asks is
 # unreachable). Unknown is no verdict: the card keeps its state and asks again after recheck_every, or UNKNOWN_RETRY_S
@@ -562,6 +568,9 @@ class Dispatcher:
                     return 1
                 if r['outcome'] == SEND_UNKNOWN:
                     self.finish(c, 'blocked', r['error'])
+                    return 1
+                if r['outcome'] == UNANSWERED:
+                    self.fail(c, r['error'])
                     return 1
                 if self.stopped_for_steer(r) and self.reopen_for_steer(c, stopped=r):
                     return 1
@@ -2589,7 +2598,7 @@ class Dispatcher:
         A run left 'starting' by an earlier tick ends with an unknown send outcome; a run of a final card or older than
         the executor's timeout_s is reaped (reap_external). A failed `get` keeps the run polling and holds its class and
         text in outcome/error until the next answered poll; the engine's answer that it holds no such turn
-        (api.turn_gone) ends the run as crashed."""
+        (api.turn_gone) ends the run as crashed, and one marked `failed` (no answer) with outcome UNANSWERED."""
         n = 0
         margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
         for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.state AS card_state,
@@ -2637,10 +2646,12 @@ class Dispatcher:
                 for f in answer['files']:
                     shutil.copy2(f, root / Path(f).name)
                 (root / 'REPORT.md').write_text(answer['text'])
+                failed = name == store.ENGINE and answer['failed']
             except (ValueError, KeyError, TypeError, OSError) as e:
                 self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
                 continue
-            self.end_external(r['id'], 'exited', 0, 'ok', None, report=answer['text'],
+            outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
+            self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
                               files=[Path(f).name for f in answer['files']])
         return n
 
