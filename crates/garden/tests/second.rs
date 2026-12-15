@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use paseka_garden::edge::EdgeConfig;
 use paseka_garden::miss::Inbox;
-use paseka_garden::model::{FactId, SourceKind, TtlKind};
+use paseka_garden::model::{FactId, SourceKind, TtlKind, TtlTable};
 use paseka_garden::second::{Source, SourceError};
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
 use paseka_garden::store::Store;
