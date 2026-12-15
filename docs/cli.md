@@ -12,15 +12,15 @@ nothing. The engine's `PASEKA_*` variables are not read, so a unit that sets the
 sockets than the file names.
 
 ```text
-inbox: up /run/paseka/inbox.sock (paseka-inbox 0.0.1)
+inbox: up /run/paseka/inbox.sock (paseka-inbox v0.1.0-0-g0123abc)
 queue: pending 0, leased 0, processing 0, deferred 0, uncertain 0, reconciled 0
-engine: up /run/paseka/engine.sock
+engine: up /run/paseka/engine.sock (paseka-engine v0.1.0-0-g0123abc)
 channel: up
 session: owner-session idle since 2026-01-01T09:00:00Z, queue 0, route main
 last turn: turn-1 completed at 2026-01-01T09:00:00Z
 qb: up /run/qb/gateway.sock (1.0.0)
 route main: ready vendor-a/model-a
-hive-mcp: up 127.0.0.1:8740
+hive-mcp: up 127.0.0.1:8740 (paseka-hive-mcp v0.1.0-0-g0123abc)
 ```
 
 The last line is `paseka-hive-mcp` (ADR-0074): an unauthenticated request to `hive_mcp.listen`,
