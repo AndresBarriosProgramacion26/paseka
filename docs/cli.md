@@ -46,8 +46,10 @@ the running `paseka-inbox serve` through C1 `reconcile`; it opens no database. O
 row closes: it becomes `done` with outcome `reconciled-delivered`, and the daemon stores one audit
 line (event, outcome, former reason, note, the caller's uid and pid, time) in the same
 transaction. The note is 1 to 500 characters, not blank, on one line; it is visible in the
-process list, so it never holds a secret. The `uncertain` count of `paseka status` drops by the
-closed event and its `queue` line counts the audit lines as `reconciled <n>`.
+process list, so it never holds a secret. The assistant's own check of that event, if it is
+`uncertain` or still waiting, is closed with it and gets an audit line of its own. The
+`uncertain` count of `paseka status` drops by the closed events and its `queue` line counts the
+audit lines as `reconciled <n>`.
 
 ```text
 reconciled hive:card-1:done: done, reconciled-delivered (was expired-processing), by uid 1000 pid 4242 at 2026-01-01T09:00:00Z
