@@ -259,6 +259,7 @@ fn c4g_fixtures_match_the_types() {
     roundtrip_extra::<c::StreamEvent>("c4g/valid/StreamEvent.extra_usage_field.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.route.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop.json");
+    roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.stop_refusal_category_model.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.text_delta.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.thinking.json");
     roundtrip::<c::StreamEvent>("c4g/valid/StreamEvent.tool_call.json");

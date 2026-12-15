@@ -7,23 +7,33 @@ use paseka_contracts::generated::c6::{ModelSwitch, ProviderSignals, Refusal};
 use crate::agent::{Ended, Outcome};
 use crate::window;
 
-/// The signals of `outcome`, run on route `alias` of the gateway's `routes`: a refusal when its
-/// loop ended on a `refusal` stop, a model switch when the model of its last `route` event is not
-/// the one `routes` names for `alias`, both without a trailing `-YYYYMMDD`; none when neither.
+/// The `maxLength` of C6 `Refusal.category`; C4G bounds the vendor's category by nothing.
+const MAX_CATEGORY_CHARS: usize = 128;
+
+/// The signals of `outcome`, run on route `alias` of the gateway's `routes`: a refusal with the
+/// last step's non-empty vendor category, cut to C6's length, when its loop ended on a `refusal`
+/// stop; a model switch when the last routed step's answering model (its non-empty `stop` model,
+/// else its `route` model) is not the one `routes` names for `alias`, both without a trailing
+/// `-YYYYMMDD`; none when neither.
 pub fn of(
     outcome: &Outcome,
     alias: &str,
     routes: Option<&RoutesAnswer>,
 ) -> Option<ProviderSignals> {
-    let refusal = matches!(outcome.ended, Ended::Stopped(StopReason::Refusal))
-        .then_some(Refusal { category: None });
+    let refusal = matches!(outcome.ended, Ended::Stopped(StopReason::Refusal)).then(|| Refusal {
+        category: outcome
+            .steps
+            .last()
+            .and_then(|step| step.refusal_category.as_deref())
+            .filter(|category| !category.is_empty())
+            .map(|category| category.chars().take(MAX_CATEGORY_CHARS).collect()),
+    });
     let requested = routes.and_then(|routes| window::pinned_model(routes, alias));
-    let answered = outcome
-        .steps
-        .iter()
-        .rev()
-        .find_map(|step| step.route.as_ref())
-        .map(|route| route.model.as_str());
+    let answered = outcome.steps.iter().rev().find_map(|step| {
+        let route = step.route.as_ref()?;
+        let stopped = step.model.as_deref().filter(|model| !model.is_empty());
+        Some(stopped.unwrap_or(&route.model))
+    });
     let model_switch = requested
         .zip(answered)
         .filter(|(requested, answered)| undated(requested) != undated(answered))

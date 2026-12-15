@@ -8,6 +8,17 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 The entries go back to the versions v0.1.0-alpha.9 shipped, the compatibility baseline (ADR-0173).
 Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
 
+## C4G 1.5.0
+- Vendored again byte for byte at the release pin pasekahq/quota-balancer@bfd6c17 (qb 0.5.0)
+  with qb's version (ADR-0038). Additive: a `stop` `StreamEvent` may carry the optional
+  `refusal_category`, the vendor's category of a `refusal` (an open set), and `model`, the model
+  the vendor says answered, possibly a dated snapshot; `maxProperties` rises from 2 to 4, a
+  `stop` allows only `type`, `reason` and those two, and every other event keeps at most 2
+  properties. The engine takes both into C6 `ProviderSignals`. Fixtures
+  `StreamEvent.stop_refusal_category_model` and `StreamEvent.model_on_text_delta`. C4 0.4.0 is
+  unchanged but for the commit it names: `crates/qb-proto/src/lib.rs` is the same at both
+  commits.
+
 ## C6 0.24.0
 - `TurnReport` and the `end` `TurnEvent` gain the optional `signals`, a `ProviderSignals`
   (additive, ADR-0031 section 3): what the model provider did instead of a normal answer, as data
