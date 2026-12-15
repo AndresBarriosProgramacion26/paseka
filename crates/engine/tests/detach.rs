@@ -944,7 +944,7 @@ fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_
     assert!(fake.wait_hanging("s2-t2-"));
     assert_eq!(client(&dir, "get", &turn).0, 2);
     assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
-    assert!(hive_calls(&hive, "hive_turn_ended").is_empty());
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
     fake.release();
     assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
     assert!(hive.wait_for_call("hive_turn_ended", 1));
@@ -990,7 +990,7 @@ fn a_detached_turn_s_end_is_told_once_after_get_answers_it_and_a_hanging_notice_
     let s = &engine.socket;
     let turn = owner(s, "Count the stars.");
     until_detached(s, SESSION, &turn);
-    assert!(hive_calls(&hive, "hive_turn_ended").is_empty());
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
     fake.release();
 
     assert!(hive.wait_for_call("hive_turn_ended", 1));
@@ -1115,7 +1115,7 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
     assert!(fake.wait_hanging("s1-t1-"));
     assert_eq!(client(&dir, "get", &turn).0, 2);
     drop(engine);
-    assert!(hive_calls(&hive, "hive_turn_ended").is_empty());
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
 
     let config = dir.path("paseka.toml");
     let restarted = start(&dir.0, &config);
