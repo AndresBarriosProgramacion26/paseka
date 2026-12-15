@@ -26,6 +26,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
   tests use the fake Streamable HTTP server `tests/fake_mcp/` with `mod fake_gateway; mod fake_mcp;`.
+- The owner's images (`src/images.rs`, ADR-0085, ADR-0184): only the turn's own images reach a
+  request as pixels; every image the history points to is labelled `[Image imgN: …]` in the
+  request's copy only, and `view_image(id)` (`src/tools/view_image.rs`, registered for the owner's
+  turns) shows an earlier one, its image block sent after the step's results for that turn only and
+  never kept in the journal.
 - The policy `owner-urgent` (`src/policy/owner_urgent.rs`, ADR-0103), always in the chain, is the
   one place that decides who may ask for urgent work: a tool call whose arguments set `urgent` to
   `true`, such as `hive_create`'s, is refused unless the turn is `Origin::TopLevelOwner`. An

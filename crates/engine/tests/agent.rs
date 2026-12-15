@@ -113,6 +113,8 @@ struct Run {
     extra: Vec<Box<dyn Tool>>,
     /// Blocks attached after the input in every request.
     images: Vec<Block>,
+    /// Whether `view_image` is registered after the built-in tools.
+    view_image: bool,
     /// The debug trace of the turn.
     trace: Option<Trace>,
 }
@@ -132,6 +134,7 @@ impl Run {
             origin: Origin::Other,
             extra: Vec::new(),
             images: Vec::new(),
+            view_image: false,
             trace: None,
         }
     }
@@ -155,6 +158,10 @@ impl Run {
         );
         for tool in std::mem::take(&mut self.extra) {
             tools.register(tool).unwrap();
+        }
+        if self.view_image {
+            let view_image = tools.view_image();
+            tools.register(Box::new(view_image)).unwrap();
         }
         let template = template();
         let mut agent = Agent {
@@ -1631,6 +1638,110 @@ fn the_images_follow_the_input_of_every_request_and_never_the_outcome() {
             expected_body_after(sent, 1, &out.messages[..2]),
         ]
     );
+}
+
+/// The text of block `block` of message `message` of a sent request.
+fn sent_text(request: &Value, message: usize, block: usize) -> &str {
+    request["messages"][message]["content"][block]["text"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
+    let dir = Scratch::new();
+    let (old, new) = (dir.0.join("old.png"), dir.0.join("new.png"));
+    fs::write(&old, b"\x89PNG\r\n\x1a\nold").unwrap();
+    fs::write(&new, b"\x89PNG\r\n\x1a\nnew").unwrap();
+    let (old_b64, new_b64) = (
+        paseka_engine::images::base64(b"\x89PNG\r\n\x1a\nold"),
+        paseka_engine::images::base64(b"\x89PNG\r\n\x1a\nnew"),
+    );
+    let (old, new) = (old.display().to_string(), new.display().to_string());
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![
+            call("v1", "view_image", json!({"id": "img1"})),
+            call("v2", "view_image", json!({"id": "img9"})),
+        ]),
+        text_step("Both seen."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.view_image = true;
+    run.history = vec![
+        text_message(
+            Role::User,
+            &format!("Look at this receipt.\n\n[Image attached at: {old}]"),
+        ),
+        text_message(Role::Assistant, "A receipt for 12.50."),
+        text_message(
+            Role::User,
+            &format!("And this one?\n\n[Image attached at: {new}]\n\n[message_id: 7]"),
+        ),
+    ];
+    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new));
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    let sent: Vec<Value> = turns(&fake)
+        .iter()
+        .map(|body| serde_json::from_slice(body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    let earlier = format!(
+        "Look at this receipt.\n\n[Image img1: sent by the owner earlier; not shown here, \
+         view_image(\"img1\") shows it; saved at {old}]"
+    );
+    let current =
+        format!("And this one?\n\n[Image img2: attached below; saved at {new}]\n\n[message_id: 7]");
+    for request in &sent {
+        assert_eq!(sent_text(request, 0, 0), earlier);
+        assert_eq!(sent_text(request, 1, 0), "A receipt for 12.50.");
+        assert_eq!(sent_text(request, 2, 0), current);
+        assert_eq!(
+            request["messages"][2]["content"][1]["base64"],
+            json!(new_b64)
+        );
+        assert_eq!(
+            request["messages"][0]["content"].as_array().unwrap().len(),
+            1
+        );
+        assert!(
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "view_image")
+        );
+    }
+    let first = serde_json::to_string(&sent[0]).unwrap();
+    assert!(!first.contains(&old_b64), "{first}");
+
+    let shown = &sent[1]["messages"][4]["content"];
+    assert_eq!(shown[0]["type"], "tool_result");
+    assert_eq!(shown[0]["id"], "v1");
+    assert_eq!(shown[0]["content"], "Image img1 is attached below.");
+    assert_eq!(shown[0]["is_error"], false);
+    assert_eq!(shown[1]["id"], "v2");
+    assert_eq!(shown[1]["is_error"], true);
+    let unknown = shown[1]["content"].as_str().unwrap();
+    assert!(
+        unknown.contains("No image \\\"img9\\\" in this conversation; ids: img1, img2."),
+        "{unknown}"
+    );
+    assert_eq!(shown[2]["type"], "image");
+    assert_eq!(shown[2]["base64"], json!(old_b64));
+    assert_eq!(shown.as_array().unwrap().len(), 3);
+
+    let kept = serde_json::to_string(&out.messages).unwrap();
+    assert!(
+        !kept.contains(&old_b64) && !kept.contains(&new_b64),
+        "{kept}"
+    );
+    assert!(!kept.contains("\"type\":\"image\""), "{kept}");
+    assert_eq!(results(&out.messages[1]).len(), 2);
 }
 
 #[test]

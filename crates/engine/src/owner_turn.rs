@@ -86,6 +86,8 @@ pub fn tools(
     registry.use_stash(stash.clone());
     registry.register(Box::new(Memory::new(brain)))?;
     registry.register(Box::new(StashList::new(stash)))?;
+    let view_image = registry.view_image();
+    registry.register(Box::new(view_image))?;
     Ok((registry, servers))
 }
 

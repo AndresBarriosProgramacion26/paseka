@@ -32,11 +32,12 @@ const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 /// The built-in tools a turn without the garden and the archive advertises after the five file
 /// and shell tools, in order: no `forget`, `archive_search` or `archive_read`, which only have the
 /// journal then, and `session_search` serves it.
-const LATER_TOOLS: [&str; 7] = [
+const LATER_TOOLS: [&str; 8] = [
     "skills_list",
     "skill_view",
     "memory",
     "secrets_list",
+    "view_image",
     "session_search",
     "set_model",
     "core_prompt_propose",
@@ -44,11 +45,12 @@ const LATER_TOOLS: [&str; 7] = [
 
 /// [`LATER_TOOLS`] of a turn with the garden and without the archive: `forget` and
 /// `archive_search` after `session_search`, no `archive_read`.
-const GARDEN_LATER_TOOLS: [&str; 9] = [
+const GARDEN_LATER_TOOLS: [&str; 10] = [
     "skills_list",
     "skill_view",
     "memory",
     "secrets_list",
+    "view_image",
     "session_search",
     "forget",
     "archive_search",
@@ -58,11 +60,12 @@ const GARDEN_LATER_TOOLS: [&str; 9] = [
 
 /// [`LATER_TOOLS`] of a turn with the archive: `forget`, `archive_search` and `archive_read`
 /// after `session_search`.
-const ARCHIVE_LATER_TOOLS: [&str; 10] = [
+const ARCHIVE_LATER_TOOLS: [&str; 11] = [
     "skills_list",
     "skill_view",
     "memory",
     "secrets_list",
+    "view_image",
     "session_search",
     "forget",
     "archive_search",
@@ -1544,9 +1547,9 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
     );
 
     let tools = tool_names(&fake);
-    assert_eq!(tools[5..14], GARDEN_LATER_TOOLS);
+    assert_eq!(tools[5..15], GARDEN_LATER_TOOLS);
     assert_eq!(
-        tools[14..],
+        tools[15..],
         ["garden_search", "garden_review", "garden_propose"]
     );
 }
@@ -2590,9 +2593,9 @@ fn the_next_turn_repeats_the_system_text_tools_and_stored_history_of_the_last_by
         .into_iter()
         .map(|t| t.name)
         .collect();
-    assert_eq!(tools[5..12], LATER_TOOLS);
+    assert_eq!(tools[5..13], LATER_TOOLS);
     assert_eq!(
-        tools[12..],
+        tools[13..],
         [
             "mcp__notes__lookup",
             "mcp__notes__append",

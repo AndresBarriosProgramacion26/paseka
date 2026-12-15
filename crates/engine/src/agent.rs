@@ -26,9 +26,12 @@ use paseka_contracts::generated::c6::TurnOutcome;
 use crate::compress::{self, Compaction, Compression, MAX_COMPRESSION_ATTEMPTS};
 use crate::events::ErrorKind;
 use crate::gateway::{Client, Error, Turn};
+use crate::images;
 use crate::jobs::OwnerBudget;
 use crate::policy::{Chain, Origin, StopDecision};
-use crate::tools::{Context, Interrupt, Output, Registry, py_strip, squeeze, thousands};
+use crate::tools::{
+    Context, Interrupt, Output, Registry, VIEW_IMAGE, py_strip, squeeze, thousands,
+};
 use crate::trace::{self, Break, Trace};
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 use steer::Steers;
@@ -315,6 +318,10 @@ struct Live {
     /// Set once the vendor refused a thinking block's signature: the requests of the rest of
     /// the turn leave every thinking block out.
     unsigned: Cell<bool>,
+    /// The owner's images the history points to, by the ids of their labels (ADR-0184).
+    image_ids: images::Ids,
+    /// The text blocks of the history the labels changed, as they were.
+    labelled: Vec<images::Original>,
 }
 
 /// The turn's input when the request carries it with the turn's images, and its context as the
@@ -337,7 +344,7 @@ impl Live {
         messages: Vec<Message>,
         (input, tail): Opened,
     ) -> Self {
-        Self {
+        let mut live = Self {
             history: messages.len(),
             request: TurnRequest {
                 route: template.route.clone(),
@@ -357,7 +364,19 @@ impl Live {
             compacted: false,
             prune_rearm: 0,
             unsigned: Cell::new(false),
-        }
+            image_ids: Vec::new(),
+            labelled: Vec::new(),
+        };
+        live.label();
+        live
+    }
+
+    /// Labels the owner's images in the history ([`images::label`]); the turn's input, when
+    /// the request carries it with its images, says they are attached below.
+    fn label(&mut self) {
+        let current = self.input.as_ref().map(|input| input.at);
+        let history = &mut self.request.messages[..self.history];
+        (self.image_ids, self.labelled) = images::label(history, current);
     }
 
     fn push(&mut self, message: Message, kind: Kind) {
@@ -456,29 +475,31 @@ impl Live {
         )))
     }
 
-    /// The kept messages after the history.
-    fn turn(&self) -> impl Iterator<Item = &Message> {
+    /// The kept messages after the history, as stored: without the images `view_image` showed.
+    fn turn(&self) -> impl Iterator<Item = Message> + '_ {
         self.request.messages[self.history..]
             .iter()
             .zip(&self.kinds)
-            .filter_map(|(message, kind)| (*kind == Kind::Kept).then_some(message))
+            .filter(|(_, kind)| **kind == Kind::Kept)
+            .map(|(message, _)| images::without_images(message.clone()))
     }
 
-    /// The conversation as stored: the history with the input as the turn got it, and the
-    /// kept messages after it.
+    /// The conversation as stored: the history without its image labels and with the input as
+    /// the turn got it, and the kept messages after it.
     fn conversation(&self) -> Vec<Message> {
         let mut messages = self.request.messages[..self.history].to_vec();
+        images::unlabel(&mut messages, &self.labelled);
         if let Some(input) = &self.input {
             messages[input.at] = input.stored.clone();
         }
-        messages.extend(self.turn().cloned());
+        messages.extend(self.turn());
         messages
     }
 
     /// Makes `compacted` the history, with `prune_rearm` the wait of the next proactive prune;
     /// the input takes back its images where the compacted set keeps it as it was.
     fn replace(&mut self, compacted: Vec<Message>, prune_rearm: u64) {
-        let turn: Vec<Message> = self.turn().cloned().collect();
+        let turn: Vec<Message> = self.turn().collect();
         self.earlier.extend(turn);
         self.history = compacted.len();
         self.request.messages = compacted;
@@ -499,9 +520,11 @@ impl Live {
                 None => self.input = None,
             }
         }
+        self.label();
     }
 
     fn outcome(mut self, steps: Vec<Step>, ended: Ended) -> Outcome {
+        images::unlabel(&mut self.request.messages, &self.labelled);
         if let Some(input) = self.input {
             self.request.messages[input.at] = input.stored;
         }
@@ -511,7 +534,8 @@ impl Live {
         messages.extend(
             turn.into_iter()
                 .zip(self.kinds)
-                .filter_map(|(message, kind)| (kind == Kind::Kept).then_some(message)),
+                .filter(|(_, kind)| *kind == Kind::Kept)
+                .map(|(message, _)| images::without_images(message)),
         );
         let live = self.request.messages;
         Outcome {
@@ -901,8 +925,10 @@ impl Agent<'_> {
     }
 
     /// Runs `calls`, the tool calls of the last step of `live`, and answers them with one message
-    /// of their results in call order.
+    /// of their results in call order, then the image of each `view_image` call that showed one
+    /// (ADR-0184); the turn keeps that message without the images.
     fn call_tools(&mut self, calls: &[ToolCall], live: &Live, interrupt: &Interrupt) -> Message {
+        self.tools.show_images(&live.image_ids);
         let ctx = Context {
             cwd: self.cwd,
             interrupt,
@@ -954,7 +980,16 @@ impl Agent<'_> {
                 trace.record_with("tool", entry, unknown);
             }
         }
-        let results = calls
+        let shown: Vec<String> = calls
+            .iter()
+            .zip(&outputs)
+            .filter(|(call, output)| call.name == VIEW_IMAGE && !output.is_error)
+            .filter_map(|(call, _)| {
+                let id = call.input.get("id").and_then(serde_json::Value::as_str)?;
+                images::path_of(&live.image_ids, id).map(str::to_owned)
+            })
+            .collect();
+        let mut results: Vec<Block> = calls
             .iter()
             .zip(outputs)
             .map(|(call, output)| Block {
@@ -964,6 +999,7 @@ impl Agent<'_> {
                 ..block(BlockType::ToolResult)
             })
             .collect();
+        results.extend(images::blocks(&shown));
         Message {
             role: Role::User,
             content: results,
@@ -1094,7 +1130,8 @@ impl Agent<'_> {
         step.route = None;
         step.usage = None;
         if let Some(trace) = self.trace {
-            trace.prefix(request, !self.images.is_empty());
+            let pixels = !self.images.is_empty() || request.messages.iter().any(images::has_image);
+            trace.prefix(request, pixels);
         }
         let turn = match tail {
             Some(tail) => {
