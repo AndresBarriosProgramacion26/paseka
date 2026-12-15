@@ -5,6 +5,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.13.0
+- New tool `hive_turn_ended` (additive, ADR-0140 sections 4 and 5): `HiveTurnEndedInput` (`turn_id`,
+  a C6 `TurnId`) answered by `Ack`. It runs `hive.py turn-ended`, the engine's notice that a
+  detached owner turn registered with `hive_register_turn` ended: the hive marks its turn card's
+  active run due and wakes its dispatcher, whose next pass polls the run. Refused for a turn id
+  that is the job of no `turn` card and for a run that already ended. Fixtures
+  `HiveTurnEndedInput.ended`, `HiveTurnEndedInput.bad_turn_id` and `HiveTurnEndedInput.extra_card_id`.
+
 ## C14 0.2.0
 - A report may tell one failure of a paseka unit (additive, ADR-0127 section 8.10, ADR-0097
   section 6): `Context` gains `unit`, a `UnitFailure` with `unit` (`UnitName`: one of paseka's own
