@@ -164,9 +164,7 @@ debt   docs/dev/architecture/adr/0044-garden-store-on-sqlite.md 1
 debt   docs/dev/architecture/adr/0045-garden-embedder-and-hybrid-search.md 3
 debt   docs/dev/architecture/adr/0047-garden-daemon-and-garden-v1-cards.md 1
 debt   docs/dev/architecture/adr/0071-hive-mcp-typed-hive-tools-for-the-engine.md 2
-debt   docs/dev/architecture/adr/0082-hive-mcp-timed-cards-and-series.md 2
 debt   docs/dev/architecture/adr/0083-*-tg-guest-gate-protocol-updates.md 4
-debt   docs/dev/architecture/adr/0091-hardware-profiles.md 1
 debt   docs/dev/architecture/adr/0094-global-default-route.md 2
 debt   docs/dev/architecture/adr/0114-owner-bootstrap-installer.md 1
 debt   docs/dev/architecture/adr/0125-paseka-evals.md 2

@@ -27,10 +27,24 @@ ADR-NNNN" there, which keeps the numbers of its old sections.
 | 0050 | The garden's real gold: the run outside the repository and its targets | ADR-0045, "From ADR-0050" | `71cfaa33:0050-garden-real-gold-procedure-and-targets.md` |
 | 0053 | `ulei-engine` static size limit of 4 MiB | ADR-0027, "From ADR-0053" | `71cfaa33:0053-engine-static-size-4-mib.md` |
 | 0058 | The archive contract C10 0.1.0 and the `[memory]` keys of C9 | C10 (`contracts/c10-archive.schema.json`) and ADR-0051 | `71cfaa33:0058-memory-archive-contract-c10.md` |
+| 0059 | The connector contract C11 0.1.0 and the `[connectors]` keys of C9 | ADR-0056, "From ADR-0059" | `71cfaa33:0059-connector-contract-c11.md` |
+| 0060 | `rusqlite`, `sha2`, `miniz_oxide` and `serde_json` in the memory crate for the archive store | ADR-0051, "From ADR-0060" | `71cfaa33:0060-memory-archive-store-dependencies.md` |
+| 0061 | The crate `connector-test`, the stdio test connector of C11 | ADR-0056, "From ADR-0061" | `71cfaa33:0061-connector-test-crate.md` |
+| 0062 | `rustix` and `serde_json` in the memory crate for the daemon's transport | ADR-0051, "From ADR-0062" | `71cfaa33:0062-memory-daemon-transport-dependencies.md` |
+| 0063 | `rustix` in `connector-test` for the socket probes | ADR-0056, "From ADR-0063" | `71cfaa33:0063-connector-test-rustix.md` |
+| 0064 | `landlock` in `core` for the connector launcher | ADR-0056, "From ADR-0064" | `71cfaa33:0064-connector-launcher-landlock.md` |
+| 0065 | `listenfd` in `connector-test` for the broker's fd | ADR-0056, "From ADR-0065" | `71cfaa33:0065-connector-test-listenfd.md` |
 | 0066 | `signal-hook` in `core` for `ulei-connectors serve` | ADR-0056 section 4 | `71cfaa33:0066-connector-serve-signal-hook.md` |
+| 0067 | The crate `connector-mcp-example`, the MCP wrapper example of C11 | ADR-0056, "From ADR-0067" | `71cfaa33:0067-connector-mcp-example-crate.md` |
 | 0081 | Garden provenance weight; the memory unit's limit | ADR-0045, "From ADR-0081" | `71cfaa33:0081-garden-provenance-weight-memory-unit-limit.md` |
+| 0082 | Timed cards and series through the hive in `hive_create` | ADR-0071, "From ADR-0082" | `71cfaa33:0082-hive-mcp-timed-cards-and-series.md` |
 | 0084 | the delivery loop wakes on every writer of the root, and an unreachable engine is logged | ADR-0036, "From ADR-0084" | `71cfaa33:0084-inbox-watch-for-library-writers.md` |
+| 0085 | The owner's images reach the model as image blocks | ADR-0184, "From ADR-0085" | `71cfaa33:0085-owner-images-reach-the-model.md` |
+| 0086 | Read-only snapshots of the hive: `hive_inspect`, `hive_health`, `hive_file` | ADR-0071, "From ADR-0086" | `71cfaa33:0086-hive-read-only-snapshots.md` |
 | 0089 | never used | no such record was ever merged | none |
+| 0090 | The fuzz crate of the encoder engine and the garden's helper pipe | ADR-0087, "From ADR-0090" | `71cfaa33:0090-encoder-assurance-fuzz-crate.md` |
+| 0091 | Hardware profiles: four tiers, the profile manifest, the hardware probe, reference hosts and per-profile budgets | ADR-0087, "From ADR-0091" | `71cfaa33:0091-hardware-profiles.md` |
+| 0095 | `hive_resolve`: the author's decision on a disputed card over MCP | ADR-0071, "From ADR-0095" | `71cfaa33:0095-hive-mcp-resolve-disputes.md` |
 | 0105 | never used | never merged (pull request #269); ADR-0117 has the decision taken instead | none |
 | 0106 | Hive transitions (reserved) | never written: the number was reserved | `71cfaa33:0106-hive-transitions.md` |
 | 0132 | `paseka-tg` size: opt-level "z" for the package `paseka-channels` | ADR-0027, "From ADR-0132" | `71cfaa33:0132-channel-size-opt-level-z.md` |

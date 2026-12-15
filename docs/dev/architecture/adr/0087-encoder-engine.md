@@ -6,6 +6,7 @@ Affects: crates/garden, crates/infer, dep:serde_json, dep:ulei-infer, dep:rustix
 Amended by: ADR-0096 (section 8: a failed content check puts the facts whose hints came from the
 dropped vectors back in the queue and undoes no decision), ADR-0178 (section 6.1: the daemon's size
 limit is 2,883,584 B).
+Takes over: ADR-0090, ADR-0091 (the last section).
 Not built: step E7, the removal of ONNX Runtime; `garden.embedder.ort_library` is still required by
 the config though the released helper does not read it (open question 13).
 Amends: ADR-0047 section 2 (section 8 below: a corrupted weight file starts the daemon lexical-only; C9 0.11.0. Section 9: the helper's query and indexing lanes on its pipe).
@@ -794,6 +795,17 @@ static musl daemon does not link on the pilot host; CI's budgets job measures it
 In [the assurance log](../encoder/assurance.md), with section 10.1 (F7: indexing under a
 steady query load).
 
+The rule of section 10.1, in force: with a helper that announces lanes (section 9) the worker holds
+no passage and no reconciliation back for queries; keeping a query fast is the helper's job, through
+the query lane and the indexing thread at nice +10. The worker thread raises its own nice value by
+the same `pipe::INDEX_NICE`, and the supervisor starts every helper on a thread of its own at the
+daemon's priority, since a child inherits the nice value of the thread that creates it: a restart
+from the lowered worker would lower the query lane too. With a helper without lanes the quiet wait
+(`worker::QUIET`) stays, capped at `worker::QUIET_CAP` (10 s). A stronger yield (nice 19 or
+`SCHED_IDLE`) is refused, because it starves the passage next to other load. On one vCPU during a
+long indexing the p95 of a short search is about 95 ms, above the 75 ms target; going under it is open and the
+owner's choice.
+
 ## Consequences
 
 - The garden's dense side is a static binary like every other daemon: the release ships the
@@ -964,3 +976,35 @@ steady query load).
 8. E6: the helper on the encoder, static musl; the CI job beside `garden-onnx` (replacing it at
    E7); the budget row. Done for e5-small (section 4), commit 417fe8c.
 9. bge-m3 through E0 to E4.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0090: The fuzz crate of the encoder engine and the garden's helper pipe
+
+- `fuzz/` at the repository root is a package with its own `[workspace]` and its own `Cargo.lock`,
+  updated by hand when the workspace's dependencies move. It is no member of the workspace, no
+  module and no library; nothing links it, and `cargo xtask arch`, the module map, `cargo deny` and
+  the MSRV check do not see it. Its dependencies are development tooling (`libfuzzer-sys` pinned,
+  `libc` only to ignore SIGPIPE).
+- Nightly Rust is used only by the fuzz, sanitizer and Miri jobs, pinned in `assurance.yml`; no
+  required check uses it. A finding becomes a stable regression test in the crate concerned.
+
+### From ADR-0091: Hardware profiles: four tiers, the profile manifest, the hardware probe, reference hosts and per-profile budgets
+
+A proposal of four hardware profiles (`lite`, `standard`, `max`, `mac`) with a manifest, a hardware
+probe and budgets per profile. It was never accepted or built: an install has the profiles `full`
+and `minimal` of ADR-0114. Kept from it:
+- Section 9.2, why e5-small is the default embedder and bge-m3 the alternative (synthetic personal
+  corpus, mixed languages, 10^3 records, hybrid search): recall@3 0.40 lexical only, 0.51 with
+  e5-small, 0.50 with e5-base, 0.68 with bge-m3. Across languages it is 0.25, 0.39, 0.38 and 0.60.
+- The cost, on 3 vCPU of Skylake with 2 threads: e5-small 118 MB on disk and about 2 hours for 10^5
+  records; bge-m3 570 MB and about 16 hours. e5-base buys nothing over e5-small.
+- Section 9.1, not built: the stop list of the garden's lexical query is Russian only, so an
+  English query keeps "the", "a" and "of" as prefix terms that match much of the corpus. English
+  stop words, with tokens under 4 letters taken whole, cut the p95 of English search at 10^5
+  records from 760 ms to 54 ms with the same recall@3 (0.735 and 0.732); English Snowball stems on
+  top gave 0.749 at 69 ms. Dropping the Russian prefix term lost 4 to 5 points and stays refused.
+- The speech-to-text measurements (section 9.3) and the plan of a command layer without a model
+  (section 3.1) are in the last text only.
