@@ -120,10 +120,10 @@ fn a_turn_over_the_threshold_answers_without_compacting_and_its_idle_session_com
         kinds[kinds.len() - 2..],
         [TurnEventType::Final, TurnEventType::End]
     );
-    let line = engine.stderr_starting(STDERR);
+    let notice = engine.stderr_starting(STDERR);
     assert!(
-        line.starts_with(&format!("{STDERR} stored: ")) && line.ends_with(" live messages\n"),
-        "{line}"
+        notice.starts_with(&format!("{STDERR} stored: ")) && notice.ends_with(" live messages\n"),
+        "{notice}"
     );
     let requests = sent(&fake);
     let ids: Vec<(&str, &str)> = requests
