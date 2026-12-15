@@ -10,8 +10,9 @@ const OLD: &str = "ulei";
 /// Files kept byte for byte: the ADRs written under the old name and the rename's own ADR.
 const LAST_HISTORY_ADR: u32 = 112;
 const RENAME_ADR: &str = "docs/dev/architecture/adr/0113-rename-ulei-to-paseka.md";
-/// The ADR index, which lists those ADRs' titles and file names.
+/// The ADR index and the list of retired ADRs, which hold those ADRs' titles and file names.
 const ADR_INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
+const ADR_RETIRED: &str = "docs/dev/architecture/adr/RETIRED.md";
 /// The logs of ADR-0087, a history ADR, kept byte for byte beside it.
 const ENCODER_LOGS: &str = "docs/dev/architecture/encoder/";
 /// This file, which holds the allowlist and its test cases.
@@ -91,10 +92,11 @@ pub fn run(root: &Path) -> Res {
 }
 
 fn allowed_file(rel: &str) -> bool {
-    if [RENAME_ADR, GUARD, ADR_INDEX].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
+    if [RENAME_ADR, GUARD, ADR_INDEX, ADR_RETIRED].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
         return true;
     }
     rel.strip_prefix("docs/dev/architecture/adr/")
+        .map(|name| name.strip_prefix("archive/").unwrap_or(name))
         .and_then(|name| name.get(..4))
         .and_then(|n| n.parse::<u32>().ok())
         .is_some_and(|n| (1..=LAST_HISTORY_ADR).contains(&n))
@@ -190,7 +192,15 @@ mod tests {
                     "docs/dev/architecture/adr/0032-ulei-tg.md",
                     "# ADR-0032: ulei-tg\n",
                 ),
+                (
+                    "docs/dev/architecture/adr/archive/0012-ulei-client.md",
+                    "# ADR-0012: ulei\n",
+                ),
                 (RENAME_ADR, "| `ulei` | `paseka` |\n"),
+                (
+                    ADR_RETIRED,
+                    "| 0010 | `ulei-engine` crate | ADR-0001 | `abc:0010-x.md` |\n",
+                ),
                 (
                     ADR_INDEX,
                     "| [0032](0032-ulei-tg.md) | ulei-tg | accepted |\n",
