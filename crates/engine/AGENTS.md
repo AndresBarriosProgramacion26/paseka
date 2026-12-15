@@ -169,7 +169,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0140 section 4) is registered before the detach commits through `Runner::register_card`
   (in `paseka-engine`, `src/hive.rs` on the MCP server `hive`); a refused registration leaves the
   turn attached and a lost race withdraws the card (`Runner::withdraw_card`); then
-  `Runner::title_card` (route `small`) retitles it. C6
+  `Runner::title_card` (route `small`) retitles it. Each end of a detached turn, `lost` at the
+  start included, tells the hive once through `Runner::turn_ended` (`hive::turn_ended`, C2
+  `hive_turn_ended`) after the end is recorded and outside the lanes lock, each wait bounded by
+  `hive::TURN_ENDED_TIMEOUT`; a refused or failed call is one stderr line. C6
   `detached_turn`, `interrupt` with `turn`, `rerun_detached` and `answer_detached` (one more turn
   of an ended, not `lost`, detached turn with the owner's answer as its input, ADR-0140 section
   11) reach a detached turn by its id;

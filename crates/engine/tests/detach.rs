@@ -35,6 +35,7 @@ use paseka_contracts::generated::c4g::{
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
 use paseka_engine::agent::steer;
+use paseka_engine::hive::TURN_ENDED_TIMEOUT;
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
     HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, lost,
@@ -78,10 +79,10 @@ fn tool_answer(output: &Value) -> Value {
     })
 }
 
-/// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` answers ok, with no
-/// tools listed.
+/// A hive whose `hive_register_turn` answers [`CARD`] and whose `hive_cancel` and
+/// `hive_turn_ended` answer ok, with no tools listed.
 fn hive() -> FakeMcp {
-    hive_with(registered(), Vec::new())
+    hive_with(Vec::new(), Vec::new())
 }
 
 /// The answer of a `hive_register_turn` that registered [`CARD`].
@@ -91,13 +92,22 @@ fn registered() -> Reply {
     Reply::Json(tool_answer(&created))
 }
 
-/// A hive whose `hive_register_turn` answers `register`, listing `tools`, each of which answers
-/// ok as `hive_cancel` does.
-fn hive_with(register: Reply, tools: Vec<Value>) -> FakeMcp {
+/// A hive that answers each tool of `replies` with its reply and, unless `replies` names it,
+/// `hive_register_turn` with [`registered`] and `hive_cancel` and `hive_turn_ended` ok, listing
+/// `tools`, each of which answers ok.
+fn hive_with(replies: Vec<(&str, Reply)>, tools: Vec<Value>) -> FakeMcp {
     let ok = Reply::Json(tool_answer(&json!({"ok": true})));
-    let mut spec = Spec::new(Vec::new())
-        .reply("hive_register_turn", register)
-        .reply("hive_cancel", ok.clone());
+    let defaults = [
+        ("hive_register_turn", registered()),
+        ("hive_cancel", ok.clone()),
+        ("hive_turn_ended", ok.clone()),
+    ];
+    let mut spec = Spec::new(Vec::new());
+    for (tool, reply) in replies.into_iter().chain(defaults) {
+        if !spec.calls.iter().any(|(scripted, _)| scripted == tool) {
+            spec = spec.reply(tool, reply);
+        }
+    }
     for tool in tools {
         spec = spec.reply(tool["name"].as_str().unwrap(), ok.clone());
         spec.tools.push(tool);
@@ -806,7 +816,10 @@ fn a_refused_registration_keeps_the_turn_attached_to_its_end() {
         "content": [{"type": "text", "text": "no [executors.engine] in the config"}],
         "isError": true,
     });
-    let hive = hive_with(Reply::Json(refused), Vec::new());
+    let hive = hive_with(
+        vec![("hive_register_turn", Reply::Json(refused))],
+        Vec::new(),
+    );
     let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
 
@@ -918,7 +931,7 @@ fn held_empty() -> Answer {
 #[test]
 fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_ends_failed() {
     let empty = || empty_step(vec![usage(0)]);
-    let (fake, dir, engine, _hive) = engine(
+    let (fake, dir, engine, hive) = engine(
         vec![held_empty(), empty(), held_empty(), empty()],
         "",
         |_| {},
@@ -931,8 +944,10 @@ fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_
     assert!(fake.wait_hanging("s2-t2-"));
     assert_eq!(client(&dir, "get", &turn).0, 2);
     assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
     fake.release();
     assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
 
     let line = format!("The task ended without an answer (failed): {NO_ANSWER_TWICE}");
     assert_eq!(report(s, SESSION, &turn).outcome, Some(TurnOutcome::Failed));
@@ -961,6 +976,76 @@ fn a_detached_turn_without_an_answer_runs_once_more_on_the_owner_s_message_then_
     );
     let mut writer = Journal::open(&dir.path("journal.sqlite3")).unwrap();
     assert!(!writer.rerun_unanswered(&turn).unwrap());
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
+}
+
+#[test]
+fn a_detached_turn_s_end_is_told_once_after_get_answers_it_and_a_hanging_notice_delays_no_turn() {
+    let fake = FakeGateway::start(vec![held("There are 42."), text_step("It is late.")]);
+    let hive = hive_with(vec![("hive_turn_ended", Reply::Hang)], Vec::new());
+    let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = &engine.socket;
+    let turn = owner(s, "Count the stars.");
+    until_detached(s, SESSION, &turn);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
+    fake.release();
+
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
+    // The notice hangs, so `get` answers the end only if it was recorded before the call.
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": "There are 42.", "files": [], "failed": false})
+    );
+    let started = Instant::now();
+    let next = owner(s, "How late is it?");
+    assert_eq!(
+        ended(s, SESSION, &next).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert!(started.elapsed() < TURN_ENDED_TIMEOUT / 2);
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
+}
+
+#[test]
+fn a_refused_end_notice_is_one_stderr_line_and_changes_neither_get_nor_the_next_owner_turn() {
+    let fake = FakeGateway::start(vec![held("There are 42."), text_step("It is late.")]);
+    let refused = json!({
+        "content": [{"type": "text", "text": "no turn card runs this job"}],
+        "isError": true,
+    });
+    let hive = hive_with(vec![("hive_turn_ended", Reply::Json(refused))], Vec::new());
+    let (dir, mut engine) = engine_on(&fake, &hive, "", |_| {});
+    let s = engine.socket.clone();
+    let turn = owner(&s, "Count the stars.");
+    until_detached(&s, SESSION, &turn);
+    fake.release();
+
+    let line = engine.stderr_starting("paseka-engine: hive not told");
+    assert!(
+        line.starts_with(&format!(
+            "paseka-engine: hive not told of the end of detached turn {turn}: "
+        )) && line.contains("no turn card runs this job"),
+        "{line}"
+    );
+    assert_eq!(
+        got(&dir, &turn),
+        json!({"text": "There are 42.", "files": [], "failed": false})
+    );
+    let next = owner(&s, "How late is it?");
+    assert_eq!(
+        ended(&s, SESSION, &next).outcome,
+        Some(TurnOutcome::Completed)
+    );
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
 }
 
 #[test]
@@ -1013,7 +1098,7 @@ fn the_cheap_tier_s_title_and_description_re_register_the_card_once() {
 
 #[test]
 fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_never_runs_it() {
-    let (fake, dir, engine, _hive) = engine(
+    let (fake, dir, engine, hive) = engine(
         vec![
             tool_step(vec![call(
                 "c1",
@@ -1030,9 +1115,11 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
     assert!(fake.wait_hanging("s1-t1-"));
     assert_eq!(client(&dir, "get", &turn).0, 2);
     drop(engine);
+    assert_eq!(hive_calls(&hive, "hive_turn_ended"), Vec::<Value>::new());
 
     let config = dir.path("paseka.toml");
     let restarted = start(&dir.0, &config);
+    assert!(hive.wait_for_call("hive_turn_ended", 1));
     let answer = json!({"text": lost(Language::Ru), "files": [], "failed": false});
     assert_eq!(got(&dir, &turn), answer);
     let (code, out) = client(&dir, "status", &turn);
@@ -1061,6 +1148,10 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
         "first\n"
     );
     assert_eq!(turns(&fake).len(), 2);
+    assert_eq!(
+        hive_calls(&hive, "hive_turn_ended"),
+        [json!({"turn_id": turn})]
+    );
 }
 
 #[test]
@@ -1498,7 +1589,7 @@ fn a_detached_turn_s_hive_ask_reaches_the_hive_once_on_its_own_card() {
         ]),
         text_step("I asked the owner."),
     ]);
-    let hive = hive_with(registered(), vec![hive_ask()]);
+    let hive = hive_with(Vec::new(), vec![hive_ask()]);
     let (_dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
 
@@ -1525,7 +1616,7 @@ fn a_detached_turn_s_hive_ask_reaches_the_hive_once_on_its_own_card() {
 #[test]
 fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_session() {
     let fake = FakeGateway::start(vec![held(QUESTION), held("Planted in the north bed.")]);
-    let hive = hive_with(registered(), vec![hive_ask()]);
+    let hive = hive_with(Vec::new(), vec![hive_ask()]);
     let (dir, engine) = engine_on(&fake, &hive, "", |_| {});
     let s = &engine.socket;
     let turn = owner(s, "Plant the seedlings.");

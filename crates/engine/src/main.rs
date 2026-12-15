@@ -625,9 +625,10 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
-    if let Err(e) = serve::lose_detached(&journal.0, language) {
-        return fail(&e);
-    }
+    let lost = match serve::lose_detached(&journal.0, language) {
+        Ok(lost) => lost,
+        Err(e) => return fail(&e),
+    };
     let jobs = match inbox.map(|inbox| Jobs::start(&db, inbox)).transpose() {
         Ok(jobs) => jobs,
         Err(e) => return fail(&e),
@@ -638,16 +639,17 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
-    let turns = Turns {
+    let turns: Arc<dyn Runner> = Arc::new(Turns {
         config,
         route: route.clone(),
         cache,
         budget,
         jobs: jobs.clone(),
         pins,
-    };
+    });
+    serve::tell_lost(Arc::clone(&turns), lost);
     let writer = journal.0.clone();
-    let server = serve::Server::new(journal, Arc::new(turns), (owner, route), uid, READ_TIMEOUT)
+    let server = serve::Server::new(journal, turns, (owner, route), uid, READ_TIMEOUT)
         .with_jobs(jobs)
         .with_detach(detaching);
     // Before the ready line, so that a caller that saw it may stop the engine with a signal.
@@ -940,6 +942,10 @@ impl Runner for Turns {
 
     fn withdraw_card(&self, card: &str) -> Result<(), String> {
         hive::withdraw(&self.hive()?, card)
+    }
+
+    fn turn_ended(&self, turn: &str) -> Result<(), String> {
+        hive::turn_ended(&self.hive()?, turn)
     }
 
     fn title_card(&self, card: &TurnCard, steps: &[String]) -> Result<(String, String), String> {
