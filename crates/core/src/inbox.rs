@@ -17,11 +17,14 @@ use paseka_contracts::generated::c1::{
     AckOutcome, Counts, EventTrust, Kind, ReconcileAudit, ReconcileOutcome, UncertainEvent,
     UncertainReason,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
-use packet::PacketMac;
 pub use packet::{Invalid, canonical};
+use packet::{MAX_ID, PacketMac};
 pub(crate) use packet::{fixed_notation, lower_hex, lower_hex_of_len, valid_id};
 
 /// Seconds a `deferred` event waits before it is offered again.
@@ -34,6 +37,9 @@ pub const LEASE_TTL: f64 = 120.0;
 pub const RETRY_DELAY: f64 = 15.0;
 /// Most characters of a `reconcile` note (C1 `ReconcileNote`).
 pub const MAX_NOTE_CHARS: usize = 500;
+/// The prefix of the id of the event that hands an `uncertain` event to the agent, before the
+/// uncertain event's id (ADR-0135). An `uncertain` event with this prefix is never handed on.
+pub const UNCERTAIN_EVENT_PREFIX: &str = "inbox:uncertain:";
 
 const KEY_FILE: &str = "producer.key";
 const KEY_LEN: usize = 32;
@@ -362,8 +368,10 @@ impl Inbox {
     }
 
     /// Closes the `uncertain` event `id` for `by` at `now` in one `BEGIN IMMEDIATE`
-    /// transaction: the row becomes `done` with `outcome` and its audit line is stored; an
-    /// error changes nothing.
+    /// transaction: the row becomes `done` with `outcome` and its audit line is stored. Its
+    /// handoff [`uncertain_event_id`], when `uncertain` or not yet claimed, becomes `done` with
+    /// `outcome` and an audit line naming `id`; one under a claim is left to its turn. An error
+    /// changes nothing.
     ///
     /// # Errors
     /// [`Error::InvalidNote`], [`Error::NotFound`], [`Error::NotUncertain`],
@@ -417,6 +425,7 @@ impl Inbox {
                 now
             ],
         )?;
+        settle_handoff(&tx, id, outcome, by, now)?;
         tx.commit()?;
         Ok(ReconcileAudit {
             id: id.to_owned(),
@@ -790,6 +799,59 @@ pub fn valid_note(note: &str) -> bool {
     !note.trim().is_empty()
         && !note.chars().any(char::is_control)
         && note.chars().count() <= MAX_NOTE_CHARS
+}
+
+/// The id of the event that hands the `uncertain` event `id` to the agent:
+/// [`UNCERTAIN_EVENT_PREFIX`] and `id`, or the lowercase hex SHA-256 of `id` when that would
+/// pass C1's 96 bytes.
+#[must_use]
+pub fn uncertain_event_id(id: &str) -> String {
+    if UNCERTAIN_EVENT_PREFIX.len() + id.len() <= MAX_ID {
+        return format!("{UNCERTAIN_EVENT_PREFIX}{id}");
+    }
+    let digest = Sha256::digest(id.as_bytes());
+    format!("{UNCERTAIN_EVENT_PREFIX}{}", lower_hex(&digest))
+}
+
+/// Settles in `tx` the event [`uncertain_event_id`] of `original` when it is `uncertain` or not
+/// yet claimed: `done` with `outcome` and an audit line whose note names `original`, its former
+/// reason or `pending`. One under a claim is left to its turn, which finds `original` closed.
+fn settle_handoff(
+    tx: &Transaction<'_>,
+    original: &str,
+    outcome: ReconcileOutcome,
+    by: Peer,
+    now: f64,
+) -> Result<(), Error> {
+    let id = uncertain_event_id(original);
+    let Some((status, reason)) = tx
+        .query_row(
+            "SELECT status, outcome FROM events WHERE id = ?1 AND status IN ('uncertain','pending')",
+            [&id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE events SET status='done',outcome=?1 WHERE id=?2",
+        params![outcome.as_str(), id],
+    )?;
+    tx.execute(
+        "INSERT INTO reconciled(id, outcome, reason, note, uid, pid, time) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            outcome.as_str(),
+            reason.unwrap_or(status),
+            format!("original {original} reconciled"),
+            by.uid,
+            by.pid,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
