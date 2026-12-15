@@ -56,7 +56,7 @@ pub const JOB_EVENT_PREFIX: &str = "engine:job:";
 pub const HANDOFF_LIMIT: u32 = 100;
 /// The stderr line written once when handing the uncertain events to the agent starts failing.
 pub const HANDOFF_FAILED: &str =
-    "paseka-inbox: uncertain events not handed to the agent; the alerter still names them";
+    "paseka-inbox: uncertain events not handed to the agent; the alerter still counts them";
 /// Period of the loop's fallback poll when the root's database cannot be watched (ADR-0084):
 /// rows other writers commit without a C1 publish are taken within it.
 pub const POLL: Duration = Duration::from_secs(5);
@@ -342,7 +342,7 @@ impl Consumer {
 
     /// Hands each `uncertain` event to the agent once ([`Consumer::hand_off_all`]); writes
     /// [`HANDOFF_FAILED`] once when that starts failing. A failure never stops the step: the
-    /// alerter's direct path still names the events (ADR-0097 section 5, ADR-0135).
+    /// alerter's direct path still counts the events (ADR-0097 section 5, ADR-0135).
     fn hand_off(&mut self) {
         let failed = self.hand_off_all().is_err();
         if failed && !self.handoff_failed {

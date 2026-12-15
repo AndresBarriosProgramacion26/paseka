@@ -1644,6 +1644,100 @@ fn reconcile_settles_the_handoff_unless_a_turn_holds_it() {
     }
 }
 
+/// How the turn of a handoff ends `uncertain`.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    Ack,
+    Expired,
+}
+
+/// The signed handoff of `original` as the delivery loop publishes it: id
+/// `uncertain_event_id(original)`, kind `watchdog_alert`, its payload naming `original`.
+fn handoff_packet(original: &str) -> Value {
+    let mut fields = body("handoff");
+    fields.insert("id".to_owned(), Value::from(uncertain_event_id(original)));
+    fields.insert("kind".to_owned(), Value::from("watchdog_alert"));
+    let payload = json!({ "uncertain_event": original }).to_string();
+    fields.insert("payload".to_owned(), Value::from(payload));
+    sign(&TEST_KEY, &Value::Object(fields))
+}
+
+/// A handoff whose turn closed its original and then ended `uncertain`, by its ack or by an
+/// expired lease, is settled in that step; one whose original is still open stays `uncertain`
+/// and listed for the alerter.
+#[test]
+fn a_handoff_ending_uncertain_after_its_original_closed_is_settled_with_it() {
+    let peer = Peer { uid: 1, pid: 2 };
+    for (closed, ending) in [
+        (true, Ending::Ack),
+        (true, Ending::Expired),
+        (false, Ending::Ack),
+    ] {
+        let scratch = Scratch::new();
+        let root = scratch.root_with_key(&TEST_KEY);
+        let mut inbox = Inbox::open(&root).expect("open");
+        let original = publish_at(&mut inbox, "original", NOW);
+        settle(&mut inbox, NOW, "uncertain");
+        let handoff = inbox
+            .publish(&handoff_packet(&original), NOW + 1.0)
+            .expect("publish handoff");
+        let turn = processing(&mut inbox, NOW + 1.0, LEASE_TTL);
+        assert_eq!(turn.id, handoff);
+        if closed {
+            inbox
+                .reconcile(
+                    &original,
+                    ReconcileOutcome::ReconciledDelivered,
+                    "told in the turn",
+                    peer,
+                    NOW + 2.0,
+                )
+                .expect("reconcile");
+            assert_eq!(stored(&inbox, &handoff).status, "processing", "{ending:?}");
+        }
+        match ending {
+            Ending::Ack => assert!(
+                inbox
+                    .ack(&handoff, lease(&turn), "uncertain", NOW + 3.0)
+                    .expect("ack")
+            ),
+            Ending::Expired => inbox.recover(NOW + 2.0 + LEASE_TTL).expect("recover"),
+        }
+        let row = stored(&inbox, &handoff);
+        let listed: Vec<String> = inbox
+            .uncertain(10)
+            .expect("uncertain")
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        let reconciled = inbox.counts().expect("counts").reconciled;
+        if closed {
+            assert_eq!(
+                (row.status.as_str(), row.outcome.as_deref()),
+                ("done", Some("reconciled-delivered")),
+                "{ending:?}"
+            );
+            let note: String = read_only(&root.join("events.sqlite3"))
+                .query_row(
+                    "SELECT note FROM reconciled WHERE id = ?1",
+                    [&handoff],
+                    |r| r.get(0),
+                )
+                .expect("handoff audit line");
+            assert_eq!(note, "original case:original reconciled", "{ending:?}");
+            assert_eq!(listed, [] as [String; 0], "{ending:?}");
+            assert_eq!(reconciled, Some(2), "{ending:?}");
+        } else {
+            assert_eq!(
+                (row.status.as_str(), row.outcome.as_deref()),
+                ("uncertain", Some("uncertain"))
+            );
+            assert_eq!(listed, [original, handoff]);
+            assert_eq!(reconciled, Some(0));
+        }
+    }
+}
+
 #[test]
 fn done_rows_with_free_text_outcomes_are_left_alone() {
     const OPERATOR_OUTCOMES: [&str; 5] = [

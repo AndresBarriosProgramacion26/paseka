@@ -88,7 +88,8 @@ producer key (`Inbox::publish_own`):
 
 The same event gives the same packet, and an id the store holds is not published again, so each
 event is handed on once. An `uncertain` event whose id has the prefix is never handed on: a
-handoff that itself ends `uncertain` goes to the alerter alone (section 4). A failure of the
+handoff that itself ends `uncertain` while its event is still open goes to the alerter alone
+(section 4). A failure of the
 handoff never fails the step; one stderr line says when it starts failing
 (`deliver::HANDOFF_FAILED`). An event already `uncertain` before an upgrade is handed on at the
 first step.
@@ -108,7 +109,12 @@ A handoff never outlives its event. `Inbox::reconcile` of an event settles, in t
 transaction, its handoff `inbox::uncertain_event_id(<id>)` when that is `uncertain` or `pending`
 (not yet claimed): the handoff becomes `done` with the same outcome and gets its own audit line,
 note `original <id> reconciled`, reason its former `UncertainReason` or `pending`. A handoff
-under a claim (`leased`, `processing`) is left to its turn, which finds the event closed.
+under a claim (`leased`, `processing`) is left to its turn, which finds the event closed. When
+a handoff becomes `uncertain` (an `uncertain` ack of its turn, or `expired-processing` or
+`deferred-exhausted` in `recover`) and the event its payload names in `uncertain_event` is
+already `done`, it is settled the same way in that transaction, the audit line naming the
+store's own process. Every update that sets `uncertain` runs through one function of
+`inbox`, `update_events`, which applies this rule.
 
 `paseka-inbox serve` takes the test-only flag `--uncertain-handoff on|off` (default `on`, a
 usage error without `inbox.deliver`, as the flags of ADR-0037 section 5). Only the delivery kill

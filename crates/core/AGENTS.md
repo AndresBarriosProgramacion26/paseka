@@ -34,8 +34,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through `journalctl` on `PATH` with `doctor::command`; its tests put a fake `journalctl` on `PATH`.
 - `uncertain` is final for delivery; only C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
-  transaction, and in it settles the event's handoff when that is `uncertain` or `pending`. The caller is the socket peer's credentials, never an argument. The delivery loop
-  hands each `uncertain` event to the agent once, as its own signed `watchdog_alert` event
+  transaction, and in it settles the event's handoff when that is `uncertain` or `pending`.
+  The caller is the socket peer's credentials, never an argument. Every update that sets
+  `uncertain` (`ack`, `recover`) runs through `update_events`, which settles a handoff that
+  becomes `uncertain` after its original is `done`. The delivery loop hands each `uncertain` event to the agent once, as its own signed `watchdog_alert` event
   `inbox:uncertain:<id>` (`inbox::uncertain_event_id`), never for such an event itself; the
   agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
   `--uncertain-handoff off` is for the delivery kill test only.

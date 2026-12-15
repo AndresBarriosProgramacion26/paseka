@@ -104,7 +104,7 @@ C1 only and never to the engine, and sends its notice in process through `notify
   the count and that the assistant did not settle the events: `The assistant did not settle
   <count> background events whose delivery is unconfirmed.` (`1 background event`; at 100 events
   `at least 100`). It names no event's id, kind, source, reason or time; the agent reads those in
-  the inbox. The fault notice is `ulei inbox: cannot read the inbox (<reason>); uncertain events,
+  the inbox. The fault notice is `paseka inbox: cannot read the inbox (<reason>); uncertain events,
   if any, are not known. This notice repeats every 24 h while it lasts.`, the reason naming the
   status and C1 error code or the socket failure. Neither carries a payload or the message of a
   C1 error, which may quote a stored row.
