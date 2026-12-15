@@ -202,6 +202,7 @@ fn initialize_negotiates_the_engine_handshake_versions() {
             "hive_health",
             "hive_file",
             "hive_register_turn",
+            "hive_turn_ended",
             "hive_accept_review",
             "hive_ask",
             "hive_answer"

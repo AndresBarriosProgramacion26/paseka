@@ -210,6 +210,12 @@ is it going" from it and steers the turn through the card (section 6).
 - The dispatcher never starts or re-dispatches a `turn` card's run itself; it learns the run's
   state from the engine (C6) and journals it as for any run. After an overload stop (section 3) it
   asks the engine to run the card again when a slot frees.
+- When a detached turn ends, the engine tells the hive with `hive_turn_ended` (C2, `turn_id` the
+  turn's id; `hive.py turn-ended JOB`): the hive marks the active run of the `turn` card whose job
+  is JOB due and wakes its dispatcher, whose next pass polls that run with `get` at once. A repeat
+  changes nothing; a job of no `turn` card and a run that already ended are refused. Polling stays
+  the fallback: without the notice (a failed call, no listening dispatcher) the dispatcher still
+  polls the run every `poll_s`.
 - The standard handles reach the card, through the engine:
   - inspect shows the detached turn's state, step, elapsed time and last tool;
   - cancel interrupts the detached turn by its id (C6 `interrupt` gains a target turn) and the card
@@ -223,6 +229,8 @@ is it going" from it and steers the turn through the card (section 6).
 - When the detached turn ends, its final answer (or its `interrupted`, failed or `lost` outcome) is
   written as the card's result, and the hive delivers it to the owner inbox as one event, by the
   existing card-result path (kind `task_result`, idempotent by its event id).
+- The hive reads the result with the executor's `get` on the pass that follows the engine's end
+  notice (section 4), or, without one, on its next poll of the run within `poll_s`.
 - The owner session's current head receives the event when the session is free and tells the owner
   the result, as it does for every card today. It does not run the task again unasked.
 - A result is delivered once: the card's result is written once, and a re-published event with the
@@ -278,6 +286,7 @@ Every contract change of this record is additive. The versions, as `contracts/in
 | C2 0.8.1 | Descriptions only: `hive_create`'s `urgent` takes a free head slot or the urgent headroom; `hive_health` and `hive_inspect` describe version 3 of the hive's `health --json` and `inspect --json`, whose `slots` give `concurrency`, `headroom` and `used`, the one count | 3 |
 | C2 0.9.0 | `hive_register_turn` (`hive.py register-turn`) registers the running turn as a card of class `turn` on the external executor `engine`; `hive_accept_review` (`hive.py accept-review`) assigns its judge after creation; `hive_list` filters the class | 4 |
 | C2 0.11.0 | `hive_ask` and `hive_answer`, the owner question | 11 |
+| C2 0.13.0 | `hive_turn_ended` (`hive.py turn-ended`), the engine's notice that a detached turn ended | 4, 5 |
 | C6 0.18.0 | The terminal turn event `detached` with the hand-off in `text` and an optional `card` | 2 |
 | C6 0.19.0 | `interrupt` gains `turn`, a detached turn of the session to stop alone; `detached_turn` reads one detached turn by its id (state, step, elapsed seconds, last tool, card, and its outcome and answer once ended); `rerun_detached` runs a turn an `interrupt` stopped again under the same id | 4 |
 | C6 0.20.0 | `TurnOutcome` gains `lost`; `DetachedTurn.answer` of a `lost` turn is its fixed text; `detached_turn` answers from the journal a turn memory no longer holds; `rerun_detached` refuses a `lost` turn and one held only in the journal | 3 |

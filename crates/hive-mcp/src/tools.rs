@@ -2,8 +2,8 @@
 //! each call becomes, and the C2 output each CLI answer maps to (ADR-0071 sections 4 and 5; the
 //! read-only snapshot tools `hive_inspect`, `hive_health` and `hive_file` of ADR-0086; the
 //! reminder verbs of `hive_reminder`, ADR-0101; `hive_cooldown_clear`, ADR-0071 amendment; the
-//! registration of a detached owner turn `hive_register_turn` and the judge of `hive_accept_review`,
-//! ADR-0140 section 4; a head's question to the owner `hive_ask` and the owner's answer back to it
+//! registration of a detached owner turn `hive_register_turn`, the notice that it ended
+//! `hive_turn_ended` and the judge of `hive_accept_review`, ADR-0140 section 4; a head's question to the owner `hive_ask` and the owner's answer back to it
 //! `hive_answer`, ADR-0140 section 11).
 
 use paseka_contracts::generated::c2::{
@@ -12,7 +12,7 @@ use paseka_contracts::generated::c2::{
     HiveCreateOutput, HiveFileInput, HiveFileOutput, HiveHealthOutput, HiveInspectOutput,
     HiveListInput, HiveListInputCardClass, HiveListInputPlacement, HiveListInputState,
     HiveListOutput, HiveRegisterTurnInput, HiveReminderInput, HiveReminderInputAction,
-    HiveResolveInput, HiveSteerInput,
+    HiveResolveInput, HiveSteerInput, HiveTurnEndedInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -20,7 +20,7 @@ use crate::config::Settings;
 use crate::hive::Exit;
 
 /// The tool names in the order `tools/list` serves them.
-pub const NAMES: [&str; 15] = [
+pub const NAMES: [&str; 16] = [
     "hive_create",
     "hive_list",
     "hive_show",
@@ -33,6 +33,7 @@ pub const NAMES: [&str; 15] = [
     "hive_health",
     "hive_file",
     "hive_register_turn",
+    "hive_turn_ended",
     "hive_accept_review",
     "hive_ask",
     "hive_answer",
@@ -120,6 +121,8 @@ pub enum Call {
     File(HiveFileInput),
     /// `hive_register_turn`.
     RegisterTurn(HiveRegisterTurnInput),
+    /// `hive_turn_ended`.
+    TurnEnded(HiveTurnEndedInput),
     /// `hive_accept_review`.
     AcceptReview(HiveAcceptReviewInput),
     /// `hive_ask`.
@@ -144,6 +147,7 @@ impl Call {
             Self::Health => "hive_health",
             Self::File(_) => "hive_file",
             Self::RegisterTurn(_) => "hive_register_turn",
+            Self::TurnEnded(_) => "hive_turn_ended",
             Self::AcceptReview(_) => "hive_accept_review",
             Self::Ask(_) => "hive_ask",
             Self::Answer(_) => "hive_answer",
@@ -166,7 +170,8 @@ impl Call {
             | Self::List(_)
             | Self::Health
             | Self::CooldownClear(_)
-            | Self::RegisterTurn(_) => None,
+            | Self::RegisterTurn(_)
+            | Self::TurnEnded(_) => None,
         }
     }
 }
@@ -215,6 +220,7 @@ pub fn parse(name: &str, arguments: &Value) -> Option<Result<Call, Refusal>> {
         "hive_health" => decode(name).and_then(|a| typed!(name, a).map(|_: Empty| Call::Health)),
         "hive_file" => decode(name).and_then(|a| typed!(name, a).and_then(file)),
         "hive_register_turn" => decode(name).and_then(|a| typed!(name, a).and_then(register_turn)),
+        "hive_turn_ended" => decode(name).and_then(|a| typed!(name, a).and_then(turn_ended)),
         "hive_accept_review" => decode(name).and_then(|a| typed!(name, a).and_then(accept_review)),
         "hive_ask" => decode(name).and_then(|a| typed!(name, a).and_then(ask_owner)),
         "hive_answer" => decode(name).and_then(|a| typed!(name, a).and_then(owner_answer)),
@@ -766,10 +772,17 @@ pub fn is_turn_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
 }
 
-fn register_turn(input: HiveRegisterTurnInput) -> Result<Call, Refusal> {
-    if !is_turn_id(&input.turn_id) {
-        return refuse("turn_id must be 1 to 128 of A-Z a-z 0-9 : . _ -");
+/// `id` as a C6 `TurnId`.
+fn turn_id(id: &str) -> Result<(), Refusal> {
+    if is_turn_id(id) {
+        Ok(())
+    } else {
+        refuse("turn_id must be 1 to 128 of A-Z a-z 0-9 : . _ -")
     }
+}
+
+fn register_turn(input: HiveRegisterTurnInput) -> Result<Call, Refusal> {
+    turn_id(&input.turn_id)?;
     for (field, text, max) in [
         ("title", &input.title, 200),
         ("goal", &input.goal, 8000),
@@ -780,6 +793,11 @@ fn register_turn(input: HiveRegisterTurnInput) -> Result<Call, Refusal> {
         not_blank(field, text)?;
     }
     Ok(Call::RegisterTurn(input))
+}
+
+fn turn_ended(input: HiveTurnEndedInput) -> Result<Call, Refusal> {
+    turn_id(&input.turn_id)?;
+    Ok(Call::TurnEnded(input))
 }
 
 fn accept_review(input: HiveAcceptReviewInput) -> Result<Call, Refusal> {
@@ -814,6 +832,9 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
     match call {
         Call::Create(c) => create_argv(c, settings, &mut args),
         Call::RegisterTurn(t) => register_turn_argv(t, settings, &mut args),
+        Call::TurnEnded(t) => {
+            args.extend(["turn-ended".into(), "--".into(), t.turn_id.clone()]);
+        }
         Call::List(l) => list_argv(l, &mut args),
         Call::Inspect(c) => {
             args.extend([
@@ -1091,9 +1112,11 @@ fn failed(call: &Call, exit: &Exit) -> Refusal {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    // A reminder verb's refusal exits 2, its failed send 1 (`reminder send failed: ...`).
-    let typed =
-        exit.status == Some(2) || (matches!(call, Call::Reminder(_)) && exit.status == Some(1));
+    // A reminder verb's refusal exits 2, its failed send 1 (`reminder send failed: ...`); a turn
+    // notice exits 2 for a job of no turn card and 3 for a run that already ended.
+    let typed = exit.status == Some(2)
+        || (matches!(call, Call::Reminder(_)) && exit.status == Some(1))
+        || (matches!(call, Call::TurnEnded(_)) && exit.status == Some(3));
     if typed && let Some(at) = lines.iter().rposition(|l| l.starts_with("hive: ")) {
         let text = lines[at..].join(" ");
         return Refusal(cut(text.trim_start_matches("hive: "), MAX_ERROR_CHARS));
@@ -1203,6 +1226,7 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
         | Call::Resolve(_)
         | Call::Reminder(_)
         | Call::CooldownClear(_)
+        | Call::TurnEnded(_)
         | Call::AcceptReview(_)
         | Call::Ask(_)
         | Call::Answer(_) => {
@@ -1330,7 +1354,7 @@ fn card_id_schema() -> Value {
 
 /// The input schema of each tool: the C2 definitions, `HiveCreateInput` without its top-level
 /// `oneOf`, which the server enforces.
-pub fn input_schemas() -> [(&'static str, Value); 15] {
+pub fn input_schemas() -> [(&'static str, Value); 16] {
     [
         ("hive_create", create_schema()),
         ("hive_list", list_schema()),
@@ -1409,6 +1433,7 @@ pub fn input_schemas() -> [(&'static str, Value); 15] {
         ("hive_health", empty_schema()),
         ("hive_file", file_schema()),
         ("hive_register_turn", register_turn_schema()),
+        ("hive_turn_ended", turn_ended_schema()),
         ("hive_accept_review", accept_review_schema()),
         ("hive_ask", ask_schema()),
         ("hive_answer", answer_schema()),
@@ -1453,6 +1478,18 @@ fn register_turn_schema() -> Value {
             "details": {"type": "string", "description": "The owner session and the turn's id, the card's details below the description; kept as given on a second call.", "minLength": 1, "maxLength": 32000}
         },
         "required": ["turn_id", "title", "goal", "description", "details"],
+        "additionalProperties": false
+    })
+}
+
+fn turn_ended_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Tell the hive that an owner turn the engine detached and registered with `hive_register_turn` has ended (`hive.py turn-ended`, ADR-0140 section 4): the hive marks the active run of the `turn` card whose job is the turn's id due and wakes its dispatcher, whose next pass polls that run for the turn's answer without waiting for `poll_s`. A repeat changes nothing. Refused for a turn id that is the job of no `turn` card and for a run that already ended. The answer's `message` is the hive's line.",
+        "properties": {
+            "turn_id": {"type": "string", "description": "The ended turn's C6 `TurnId`, the job of its turn card's run.", "pattern": "^[a-zA-Z0-9:._-]{1,128}$"}
+        },
+        "required": ["turn_id"],
         "additionalProperties": false
     })
 }
@@ -1670,6 +1707,9 @@ fn description(name: &str) -> &'static str {
         }
         "hive_register_turn" => {
             "The engine's own call when it moves a long owner turn to the background: register that running turn as a hive card of class `turn` holding a slot, or give an already registered turn a new title and description. Not for delegating work: use `hive_create`. Answers the card id, its state and class."
+        }
+        "hive_turn_ended" => {
+            "The engine's own call when a turn it moved to the background and registered with `hive_register_turn` ends: the hive polls that turn's card for its answer at once. Not for ending or cancelling work: use `hive_cancel`."
         }
         "hive_accept_review" => {
             "Assign a judge to a hive card after its creation, before its gate (for example a background `turn` card, which has none): the judge checks the card's report against `criteria` before it is done."
@@ -2514,6 +2554,78 @@ mod tests {
         assert!(
             refused("hive_register_turn", &with_turn("executor", json!("dots")))
                 .contains("unknown field")
+        );
+    }
+
+    #[test]
+    fn turn_ended_runs_the_hive_cli_with_the_turn_as_a_positional_word() {
+        let ended = json!({"turn_id": "-t:7"});
+        assert_eq!(
+            args_of("hive_turn_ended", &ended, true),
+            ["turn-ended", "--", "-t:7"]
+        );
+        let call = parse("hive_turn_ended", &ended).unwrap().unwrap();
+        assert_eq!(call.card(), None);
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    0,
+                    "h_0123abcd run 4: end noted, the dispatcher is woken\n",
+                    ""
+                )
+            )
+            .unwrap(),
+            json!({"ok": true, "message": "h_0123abcd run 4: end noted, the dispatcher is woken"})
+        );
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    2,
+                    "",
+                    "hive: turn-ended refused: no card has a run whose job is -t:7\n"
+                )
+            )
+            .unwrap_err()
+            .0,
+            "turn-ended refused: no card has a run whose job is -t:7"
+        );
+        assert_eq!(
+            answer(
+                &call,
+                &exit(
+                    3,
+                    "",
+                    "hive: turn-ended: run 4 of turn card h_0123abcd has already ended (done)\n"
+                )
+            )
+            .unwrap_err()
+            .0,
+            "turn-ended: run 4 of turn card h_0123abcd has already ended (done)"
+        );
+        assert_eq!(
+            answer(
+                &call,
+                &exit(1, "", "Traceback\nsqlite3.OperationalError: locked\n")
+            )
+            .unwrap_err()
+            .0,
+            "the hive CLI failed (exit 1): sqlite3.OperationalError: locked"
+        );
+        let long = "t".repeat(129);
+        for bad in ["t 7", "", "t/7", long.as_str()] {
+            assert!(
+                refused("hive_turn_ended", &json!({"turn_id": bad})).contains("turn_id"),
+                "{bad}"
+            );
+        }
+        assert!(
+            refused(
+                "hive_turn_ended",
+                &json!({"turn_id": "t:7", "card_id": "h_0123abcd"})
+            )
+            .contains("unknown field")
         );
     }
 

@@ -187,6 +187,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.withdraw.json");
     roundtrip::<c::HiveResolveInput>("c2/valid/HiveResolveInput.rework.json");
     roundtrip::<c::HiveSteerInput>("c2/valid/HiveSteerInput.note.json");
+    roundtrip::<c::HiveTurnEndedInput>("c2/valid/HiveTurnEndedInput.ended.json");
     roundtrip::<c::InboxAckInput>("c2/valid/InboxAckInput.success.json");
     refused::<c::HiveAnswerInput>("c2/invalid/HiveAnswerInput.extra_by.json");
     refused::<c::HiveCooldownClearInput>("c2/invalid/HiveCooldownClearInput.extra_by.json");
@@ -194,6 +195,7 @@ fn c2_fixtures_match_the_types() {
     refused::<c::HiveCreateInput>("c2/invalid/HiveCreateInput.extra_script.json");
     refused::<c::HiveRegisterTurnInput>("c2/invalid/HiveRegisterTurnInput.extra_executor.json");
     refused::<c::HiveReminderInput>("c2/invalid/HiveReminderInput.extra_by.json");
+    refused::<c::HiveTurnEndedInput>("c2/invalid/HiveTurnEndedInput.extra_card_id.json");
 }
 
 #[test]
