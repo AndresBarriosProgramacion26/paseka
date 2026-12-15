@@ -5,6 +5,9 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+The entries go back to the versions v0.1.0-alpha.9 shipped, the compatibility baseline (ADR-0173).
+Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
+
 ## C6 0.24.0
 - `TurnReport` and the `end` `TurnEvent` gain the optional `signals`, a `ProviderSignals`
   (additive, ADR-0031 section 3): what the model provider did instead of a normal answer, as data
@@ -16,8 +19,6 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   serializes as before. Fixtures `TurnReport.refusal`, `TurnEvent.end_model_switch`,
   `ProviderSignals.refusal_and_switch`, `ProviderSignals.empty`, `ProviderSignals.extra_reason`,
   `ModelSwitch.without_answered` and `Refusal.empty_category`.
-The entries go back to the versions v0.1.0-alpha.9 shipped, the compatibility baseline (ADR-0173).
-Older ones: `git show v0.1.0-alpha.9:contracts/CHANGELOG.md`.
 
 ## C4G 1.4.0
 - Vendored again byte for byte at the release pin pasekahq/quota-balancer@c6ba377 (qb 0.4.1)
