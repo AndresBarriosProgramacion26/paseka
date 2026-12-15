@@ -1,6 +1,6 @@
 # ADR-0113: The core is named `paseka`, with no alias of the old name `ulei`
 
-Status: accepted
+Status: accepted, archived: `xtask/src/names.rs`
 Date: 2026-11-28
 Affects: dep:ulei-contracts, dep:ulei-garden, dep:ulei-infer, dep:paseka-contracts, dep:paseka-garden, dep:paseka-infer, contract:C1, contract:C2, contract:C3, contract:C4, contract:C5, contract:C6, contract:C7, contract:C8, contract:C9, contract:C10, contract:C11, xtask/src/names.rs, .github/workflows/ci.yml, ci/units_run.py, docs/dev/runbooks/host-migration-to-paseka.md
 

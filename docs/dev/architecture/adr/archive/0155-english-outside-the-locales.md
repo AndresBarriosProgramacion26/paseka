@@ -1,6 +1,6 @@
 # ADR-0155: English outside the locales: Russian only in locale files and Russian-input fixtures, guarded by `cargo xtask lang`
 
-Status: accepted
+Status: accepted, archived: `AGENTS.md` hard rule 9 and `xtask/src/lang.rs`
 Date: 2026-12-01
 Affects: none
 Relates to: ADR-0113 (the old-name guard `cargo xtask names`, the pattern this guard follows), ADR-0126 and ADR-0129 (the plugins' manifests and views with their `_ru` and `"ru"` locale keys), ADR-0130 (the dashboard's locale file `crates/api/src/web/i18n.js`), ADR-0153 (the release of 2026-12-05)

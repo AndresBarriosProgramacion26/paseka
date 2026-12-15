@@ -1,6 +1,6 @@
 # ADR-0099: `ulei inbox reconcile`, the owner closes an `uncertain` event, with an audit line (C1 1.4.0)
 
-Status: accepted
+Status: accepted, archived: C1 (`reconcile`), `docs/cli.md` and `crates/core/AGENTS.md`
 Date: 2026-11-27
 Affects: crates/core, contract:C1
 Amends: ADR-0037 section 1 (fact S: `uncertain` is final), ADR-0040 section 5 (the `queue` line)

@@ -1,6 +1,6 @@
 # ADR-0075: `ulei-garden` and `ulei-garden-embed` in the release, the garden's user unit
 
-Status: accepted
+Status: accepted, archived: `deploy/systemd/paseka-garden.service`, ADR-0104 (the helper) and ADR-0171 (the model)
 Date: 2026-11-26
 Affects: crates/garden, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/units_run.py, .github/workflows/ci.yml
 Amended by: ADR-0104 (section 1: the released helper is the static musl build of the package `ulei-garden-embed` with `native`; the glibc build with `onnx` is not released).

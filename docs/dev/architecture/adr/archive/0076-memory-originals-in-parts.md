@@ -1,6 +1,6 @@
 # ADR-0076: The archive takes originals over 1 MiB in parts
 
-Status: accepted
+Status: accepted, archived: C10, `crates/memory/AGENTS.md` and `crates/memory/README.md`
 Date: 2026-11-26
 Affects: crates/memory, crates/engine, contract:C10, ci/units_run.py
 Amended by: ADR-0081 (the unit's `MemoryMax` is 256M).

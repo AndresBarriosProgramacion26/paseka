@@ -9,7 +9,7 @@ const OLD: &str = "ulei";
 
 /// Files kept byte for byte: the ADRs written under the old name and the rename's own ADR.
 const LAST_HISTORY_ADR: u32 = 112;
-const RENAME_ADR: &str = "docs/dev/architecture/adr/0113-rename-ulei-to-paseka.md";
+const RENAME_ADR: &str = "docs/dev/architecture/adr/archive/0113-rename-ulei-to-paseka.md";
 /// The ADR index and the list of retired ADRs, which hold those ADRs' titles and file names.
 const ADR_INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
 const ADR_RETIRED: &str = "docs/dev/architecture/adr/RETIRED.md";

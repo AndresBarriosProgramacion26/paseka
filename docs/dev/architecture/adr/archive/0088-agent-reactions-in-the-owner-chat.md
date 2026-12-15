@@ -1,6 +1,6 @@
 # ADR-0088: The agent sets emoji reactions in the owner's chat
 
-Status: accepted
+Status: accepted, archived: C6 (`message_id`, `reaction`), `crates/channels/src/ingress/reaction.rs` and `crates/engine/src/owner_turn.rs`
 Date: 2026-11-26
 Affects: contract:C6, crates/channels, crates/engine
 

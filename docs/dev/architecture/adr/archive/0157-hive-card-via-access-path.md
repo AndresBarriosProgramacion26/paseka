@@ -1,6 +1,6 @@
 # ADR-0157: A hive card's own access path of its heads (`via`)
 
-Status: accepted
+Status: accepted, archived: `hive-py/AGENTS.md`, `hive-py/config.example.toml` and C2 (`via`)
 Date: 2026-12-01
 Affects: hive-py, crates/hive-mcp, contract:C2
 Relates to: ADR-0068 (the Python hive, its launcher contract of section 2.6 item 4, tags), ADR-0071 (the hive's MCP tools), ADR-0103 (admission and head classes)

@@ -1,6 +1,6 @@
 # ADR-0074: A `hive-mcp` line in `ulei status`, and the rollback stops `ulei-hive-mcp`
 
-Status: accepted
+Status: accepted, archived: ADR-0071 section 8, `crates/core/src/status.rs` and `docs/cli.md`
 Date: 2026-11-26
 Affects: crates/core, deploy/rollback.sh, ci/rollback_run.py, ci/units_run.py, docs/dev/runbooks/mvp-pilot-cutover.md
 

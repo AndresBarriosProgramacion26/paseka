@@ -1,6 +1,6 @@
 # ADR-0070: `ulei-memory` in the release, its user unit, and `ulei-memory import`
 
-Status: accepted
+Status: accepted, archived: `crates/memory/AGENTS.md`, `deploy/systemd/paseka-memory.service` and `docs/dev/runbooks/memory-archive.md`
 Date: 2026-11-25
 Affects: crates/memory, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/units_run.py, .github/workflows/ci.yml
 Amended by: ADR-0081 (`MemoryHigh=128M` and `MemoryMax=256M`).

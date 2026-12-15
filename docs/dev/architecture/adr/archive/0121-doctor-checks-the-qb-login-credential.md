@@ -1,6 +1,6 @@
 # ADR-0121: `paseka doctor` checks that the qb gateway's login has its credential file
 
-Status: accepted
+Status: accepted, archived: `crates/core/AGENTS.md`, `crates/core/src/doctor.rs` and ADR-0119
 Date: 2026-11-29
 Affects: crates/core, crates/toml-subset, dep:paseka-toml-subset, Cargo.lock, docs/dev/architecture/module-map.md, ci/doctor_run.py, ci/bootstrap_run.py, README.md, AGENTS.md
 Relates to: ADR-0114 (the bootstrap installer and its gateway layout), ADR-0119 (the TOML subset library crate), ADR-0118 section 4.1 (the subset), ADR-0002 and ADR-0003 (qb knows nothing of the ecosystem)

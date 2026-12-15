@@ -1,6 +1,6 @@
 # ADR-0146: Fewer round trips, compressed answers and immutable files for the dashboard
 
-Status: accepted
+Status: accepted, archived: `crates/api/AGENTS.md` and ADR-0130 section 4
 Date: 2026-12-01
 Affects: crates/api, dep:miniz_oxide, Cargo.lock, docs/dev/architecture/adr/0130-paseka-api-and-the-web-client.md
 Relates to: ADR-0130 (paseka-api and the web client), ADR-0145 (the hive's reader), ADR-0060 (`miniz_oxide` in the archive)

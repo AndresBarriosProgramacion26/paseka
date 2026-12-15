@@ -17,6 +17,8 @@ and `deploy/`. Architecture: `docs/dev/architecture/adr/`, generated map:
 The crates, their classes and the other trees: [`docs/dev/modules.md`](docs/dev/modules.md). The crate
 graph, contracts and pins: the generated [`docs/dev/architecture/module-map.md`](docs/dev/architecture/module-map.md).
 The ADRs by number: the generated [`docs/dev/architecture/adr/INDEX.md`](docs/dev/architecture/adr/INDEX.md).
+It lists the ADRs in force, the archived ones (`archive/`, history whose rule the status line points to)
+and the retired ones, whose file is gone; read a number that a comment cites there first.
 Every crate and `hive-py/` has its own `AGENTS.md`; read it before changing that tree.
 
 Documentation is split by reader. `docs/` holds only what a person installing paseka needs:
@@ -125,7 +127,9 @@ The musl build compiles bundled SQLite and needs `x86_64-linux-musl-gcc` (packag
    (`docs/dev/architecture/adr/NNNN-slug.md` with `Status:`, `Date:`, `Affects:` naming
    `crates/<dir>`, `dep:<name>`, `lock:<product>` or `contract:<id>`), then run
    `cargo xtask adr-index`. A number held for an ADR not yet written is a file with
-   `Status: reserved` and no decision.
+   `Status: reserved` and no decision. An ADR that changes an older one adds an `Amended by:` line
+   there. An ADR whose rule another document or the code holds moves to `archive/`, or leaves the
+   tree with a row in `RETIRED.md`; its number is never given out again.
 3. **Contracts change only in `contracts/`**: bump the version in `index.json`, add a
    `CHANGELOG.md` entry, add or adjust fixtures, regenerate. Breaking = major bump + ADR.
    Never edit `crates/contracts/src/generated/` or `crates/contracts/tests/fixtures.rs` by hand.

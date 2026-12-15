@@ -1,6 +1,6 @@
 # ADR-0012: The qb gateway client of `ulei-engine` and its dependencies
 
-Status: accepted
+Status: accepted, archived: `crates/engine/src/gateway.rs` (limits, errors, cancel)
 Date: 2026-11-17
 Affects: crates/engine, dep:serde_json, dep:rustix
 
