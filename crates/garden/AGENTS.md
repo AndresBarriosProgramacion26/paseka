@@ -13,9 +13,9 @@ helper, the binary of the package `paseka-garden-embed` (`crates/garden-embed`, 
 released, installed and run by `deploy/systemd/paseka-garden.service` (ADR-0075). Of the other modules,
 only the engine calls the daemon today: its turns, and the night gardener `paseka-engine night`
 (ADR-0078), run by the user timer `paseka-night.timer`, which calls `seedbed_take`,
-`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take` and `reconcile_done`; until it
-processes them, seedbed records do not become facts and the digest receives nothing new from
-them. The engine's tool `garden_review` reads `reconcile_review`.
+`seedbed_done`, `forget_take`, `forget_done`, `reconcile_take`, `reconcile_done`, `merge_take` and
+`merge_done`; until it processes them, seedbed records do not become facts and the digest receives
+nothing new from them. The engine's tool `garden_review` reads `reconcile_review` and `merge_review`.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
