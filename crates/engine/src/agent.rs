@@ -1132,8 +1132,8 @@ impl Agent<'_> {
         step.route = None;
         step.usage = None;
         if let Some(trace) = self.trace {
-            let images = !self.images.is_empty() || request.messages.iter().any(images::has_image);
-            trace.prefix(request, images);
+            let pixels = !self.images.is_empty() || request.messages.iter().any(images::has_image);
+            trace.prefix(request, pixels);
         }
         let turn = match tail {
             Some(tail) => {
