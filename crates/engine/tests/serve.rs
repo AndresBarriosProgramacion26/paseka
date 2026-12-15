@@ -25,8 +25,8 @@ use c6_wire::{
 };
 use fake_gateway::{
     Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, empty,
-    error_event, gateway_error, pid_file, route, route_info, routes, stop, text, text_step,
-    thinking, tool_step, turns, untagged, usage,
+    error_event, gateway_error, pid_file, route, route_info, routes, stop, stop_of, text,
+    text_step, thinking, tool_step, turns, untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
@@ -3344,6 +3344,79 @@ fn a_refusal_stop_reports_the_refusal_and_ends_completed() {
     });
     assert_eq!(report.outcome, Some(TurnOutcome::Completed));
     assert_eq!((report.signals, end.signals), (refusal.clone(), refusal));
+}
+
+#[test]
+fn a_refusal_stop_with_a_vendor_category_reports_the_category() {
+    let step = Answer::Events(vec![
+        route(),
+        text("I cannot help with that."),
+        usage(3),
+        stop_of(StopReason::Refusal, Some("category-a"), None),
+    ]);
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), step);
+
+    let refusal = Some(ProviderSignals {
+        refusal: Some(Refusal {
+            category: Some("category-a".into()),
+        }),
+        model_switch: None,
+    });
+    assert_eq!(report.outcome, Some(TurnOutcome::Completed));
+    assert_eq!((report.signals, end.signals), (refusal.clone(), refusal));
+}
+
+#[test]
+fn a_refusal_category_longer_than_c6_allows_is_cut_to_its_length() {
+    let long = "c".repeat(200);
+    let step = Answer::Events(vec![
+        route(),
+        text("No."),
+        usage(3),
+        stop_of(StopReason::Refusal, Some(&long), None),
+    ]);
+    let (report, _) = turn_on_main(main_pinned(Some("model-a")), step);
+
+    let refusal = Some(ProviderSignals {
+        refusal: Some(Refusal {
+            category: Some("c".repeat(128)),
+        }),
+        model_switch: None,
+    });
+    assert_eq!(report.signals, refusal);
+}
+
+#[test]
+fn a_stop_model_other_than_the_route_and_the_pin_is_the_answered_model() {
+    let step = Answer::Events(vec![
+        route(),
+        text("Hi."),
+        usage(3),
+        stop_of(StopReason::End, None, Some("model-c")),
+    ]);
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), step);
+
+    let switch = Some(ProviderSignals {
+        refusal: None,
+        model_switch: Some(ModelSwitch {
+            requested: "model-a".into(),
+            answered: "model-c".into(),
+        }),
+    });
+    assert_eq!((report.signals, end.signals), (switch.clone(), switch));
+}
+
+#[test]
+fn a_stop_model_that_is_a_dated_snapshot_of_the_pin_is_no_model_switch() {
+    let step = Answer::Events(vec![
+        route(),
+        text("Hi."),
+        usage(3),
+        stop_of(StopReason::End, None, Some("model-b-20260115")),
+    ]);
+    let (report, end) = turn_on_main(main_pinned(Some("model-b")), step);
+
+    assert_eq!((report.signals, end.signals), (None, None));
 }
 
 #[test]
