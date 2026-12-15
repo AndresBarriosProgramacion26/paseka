@@ -11,6 +11,7 @@ use std::fmt;
 
 use rusqlite::{OptionalExtension, params};
 
+use crate::api::as_f64;
 use crate::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, Ttl,
     TtlKind, UnixTime,
@@ -1650,11 +1651,6 @@ fn row_id(name: &str) -> i64 {
     name.strip_prefix('p')
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn as_f64(t: UnixTime) -> f64 {
-    t as f64
 }
 
 fn fact_name(pid: i64) -> String {
