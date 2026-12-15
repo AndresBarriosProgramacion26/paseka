@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -157,9 +158,11 @@ urgent_sources = []
 enabled = false
 """
 
+# Only the owner's turn on the main channel, paseka-tg's `telegram`, is seated for a detach.
 ENGINE_SETTINGS = """c6_socket = "{c6}"
 owner_session = "{owner}"
 default_route = "main"
+main_channel = "telegram"
 detach_after = {detach_after}
 mcp_servers = "hive"
 
@@ -212,12 +215,13 @@ class Gateway:
                 return
             users = [m for m in request["messages"] if m["role"] == "user"]
             text = text_of(users[-1]) if users else ""
-            if text.startswith(HEADER):
+            if HEADER in text:
                 kind, reply = "inbox", ANSWER
                 with self.lock:
                     self.inbox_at = self.inbox_at or time.time()
             elif OWNER_PROMPT in text:
                 kind, reply = "owner", FINAL
+                self.count("owner_held")
                 if not self.release.wait(TURN_TIMEOUT):
                     self.count("owner_unreleased")
                     return
@@ -246,6 +250,7 @@ class Harness:
         self.store = root / "inbox"
         self.inbox_sock = str(root / "inbox.sock")
         self.engine_sock = root / "c6" / "engine.sock"
+        self.engine_config: Path | None = None
         self.procs: dict[str, subprocess.Popen] = {}
         self.logs: dict[str, Path] = {}
         self.api = BotApi()
@@ -332,6 +337,7 @@ class Harness:
         env_file = self.root / "hive-mcp.env"
         secret(env_file, f"Authorization=Bearer {MCP_TOKEN}\n")
         config = write_config(work, self.root / "qb.sock", skills)
+        self.engine_config = config
         with config.open("a", encoding="utf-8") as f:
             f.write(ENGINE_SETTINGS.format(c6=self.engine_sock, owner=OWNER_SESSION,
                                            detach_after=DETACH_AFTER_S, port=port,
@@ -477,6 +483,12 @@ class Harness:
         """What the run sees of the daemons, the fakes and the hive's card, for a failure."""
         parts = [f"{name} " + ("running" if proc.poll() is None else f"exit {proc.returncode}")
                  for name, proc in self.procs.items()]
+        if self.engine_config is not None:
+            with self.engine_config.open("rb") as f:
+                engine = tomllib.load(f)["engine"]
+            parts.append("engine " + ", ".join(
+                f"{key} {engine.get(key)!r}"
+                for key in ("owner_session", "main_channel", "detach_after", "mcp_servers")))
         parts.append("gateway " + ", ".join(f"{k} {v}" for k, v in sorted(
             self.gateway.counts.items())))
         parts.append(f"Bot API polls {self.api.polls}, sent {self.api.answers(0)}, "
