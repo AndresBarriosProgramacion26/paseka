@@ -5,6 +5,7 @@ Date: 2026-11-17
 Affects: crates/engine
 Amended by: ADR-0025 and ADR-0098 (the engine compresses context), ADR-0051 and ADR-0179
 (`session_search`), ADR-0140 (steer), ADR-0184 (`view_image`).
+Takes over: ADR-0013, ADR-0024 (the last section).
 
 ## Context
 
@@ -392,3 +393,25 @@ and `view_image` (ADR-0184).
 - A model that learned the reference tools calls the same names with the same arguments; the
   parameters of section 1 are accepted and ignored.
 - Adding one of the parameters or behaviours above is a change of this record.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0013: `regex-lite` for the engine's `grep` tool
+
+- `regex-lite` 0.1 (`std`, `string`) is the engine's regular-expression crate: no dependencies of
+  its own, built for small code rather than search speed, which the scan limits of the search tools
+  bound anyway. Together with the two search tools it took 106,496 B.
+- A pattern has the `regex-lite` syntax: no Unicode classes such as `\p{L}`, and `\w`, `\d`, `\s`
+  match ASCII only (sections 4 and 5 above say what follows for each tool).
+- Glob matching (`*`, `?`, `[...]`, `**`) is written on std.
+
+### From ADR-0024: `sha2` for the engine's tool-call guardrails
+
+- `sha2` 0.11 without features gives the SHA-256 of a call's canonical arguments and of its
+  canonical result for the tool-call guardrails (`agent/tool_guardrails.py` of the reference;
+  section 12 above). It is in the workspace for the owner inbox anyway.
+- The `args_hash` reaches the model in the result of a blocked call, in lowercase hex as the
+  reference writes it. It equals the reference's for arguments of strings, integers, booleans,
+  null, and arrays and objects of them.
