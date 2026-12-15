@@ -1,8 +1,13 @@
 # ADR-0087: Encoder engine for embedders: one parameterised BERT / XLM-R encoder in Rust, int8 weights by mmap, SIMD kernels per instruction set, in place of the ONNX Runtime helper
 
-Status: proposed (draft, not for merge)
+Status: accepted
 Date: 2026-11-24
 Affects: crates/garden, crates/infer, dep:serde_json, dep:ulei-infer, dep:rustix, contract:C7, contract:C9
+Amended by: ADR-0096 (section 8: a failed content check puts the facts whose hints came from the
+dropped vectors back in the queue and undoes no decision), ADR-0178 (section 6.1: the daemon's size
+limit is 2,883,584 B).
+Not built: step E7, the removal of ONNX Runtime; `garden.embedder.ort_library` is still required by
+the config though the released helper does not read it (open question 13).
 Amends: ADR-0047 section 2 (section 8 below: a corrupted weight file starts the daemon lexical-only; C9 0.11.0. Section 9: the helper's query and indexing lanes on its pipe).
 Amended by: ADR-0104 (section 6.1 and open question 19: the helper is built in its own package `ulei-garden-embed` at opt-level 3 and released as the static musl `native` build; `ulei-garden` is held to ADR-0001's 2.5 MiB row).
 
@@ -472,11 +477,11 @@ but indexing time is a profile cost.
 
 ### 6.1 The daemon's static size limit
 
-The static musl `ulei-garden` daemon is held to ADR-0001's 2,621,440 B (2.5 MiB) daemon row in
-`ci/budgets.sh` (`ULEI_GARDEN_MAX_BINARY_BYTES`). The helper builds at opt-level 3 in its own
-package `ulei-garden-embed` (open question 19, ADR-0104), so the package `ulei-garden` and its
-daemon build at the release profile's `"s"`; the 3 MiB exception the daemon had while it shared
-the helper's package at opt-level 3 is withdrawn.
+The static musl `ulei-garden` daemon is held to its row in `ci/budgets.sh`
+(`ULEI_GARDEN_MAX_BINARY_BYTES`): ADR-0001's 2,621,440 B until ADR-0178 raised it to 2,883,584 B.
+The helper builds at opt-level 3 in its own package `ulei-garden-embed` (open question 19,
+ADR-0104), so the package `ulei-garden` and its daemon build at the release profile's `"s"`; the 3
+MiB exception the daemon had while it shared the helper's package at opt-level 3 is withdrawn.
 
 ### 7. Not decided here
 
@@ -529,7 +534,10 @@ file, so a changed blob byte is seen only by hashing the whole file (`ulei-garde
   after the start of the last passed check (all models; every vector with a time when no check
   ever passed) in one unit of work; their facts are without a vector again. The rest of the index
   stays. Two stderr lines: `garden: embedder: down: <reason>` and the count dropped.
-- **Decisions made from the dropped vectors (review E13r, finding 2).** The same unit of work
+- **Decisions made from the dropped vectors (review E13r, finding 2).** Replaced by ADR-0096
+  section 6: the facts whose dense hints were computed since the last passed check go back to
+  `waiting`, and judged facts stay judged, because the judge read texts. The rule it replaced: the
+  same unit of work
   undoes the reconciliation of new facts (`Edge::reconcile_similar`) those vectors fed, so the
   owner keeps no item the broken model made and a contradiction it missed is weighed again:
   - an open `contradiction` item that reconciliation wrote (it names the reconciled fact in

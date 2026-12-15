@@ -3,6 +3,9 @@
 Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, dep:rusqlite, dep:serde_json
+Amended by: ADR-0156 (decisions 5 and 6: the garden checks no text for secret values; a secret
+pointer still needs a vault reference and stays out of the index), ADR-0096, ADR-0178 and ADR-0181
+(more tables and rules of the store).
 
 ## Context
 
@@ -60,12 +63,8 @@ uses bundled SQLite through `rusqlite` (ADR-0007), compiled without FTS5 to save
    entity and domain, no `superseded_at` on a new version, a never-cached kind refused, and an
    expiry after both the observation and the recording (a fact already stale when it arrives
    is refused, not stored invisible). A secret fact needs a non-empty `vault_ref`, keeps no
-   quote, its text may not look like a value (anything the edge's detectors find, a run of
-   four or more digits written in digits or in words, or a run of 16+ letters and digits
-   mixing both) and its provenance ref may not carry a token (a 16+ run mixing letters and
-   digits; message ids like `chat:-100123/msg:42` pass). The rule and the edge run the same
-   detectors (`ulei_garden::secret`). The heuristic is a guard, not a classifier: prose
-   such as "the password is hunter" passes it.
+   quote, and that is all the store checks of it: the detectors that looked for a
+   value in its text, quote and provenance ref are gone (ADR-0156 section 0.1).
 6. Secret facts are stored as written but never enter `fact_fts` or `fact_vectors`
    (`put_vector` refuses them, `missing_vectors` skips them). They are reached only through
    their entity: `find_entities(name or alias)` then `facts_of`, which returns every fact and

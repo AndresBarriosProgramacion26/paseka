@@ -1,6 +1,6 @@
 # ADR-0072: Library crates: a third crate class for pure computation that named modules may link
 
-Status: proposed (draft, not for merge)
+Status: accepted
 Date: 2026-11-24
 Affects: xtask, AGENTS.md, crates/infer, crates/garden, dep:ulei-infer, dep:serde_json, dep:rustix
 

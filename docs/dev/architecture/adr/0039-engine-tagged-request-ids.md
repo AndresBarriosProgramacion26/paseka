@@ -12,9 +12,8 @@ journal state alone repeat: two engines with separate journals send `s1-t1-0` fo
 step, and a turn killed with SIGKILL before its append is run again under the same numbers
 while qb may still run the killed one.
 
-Reference: there is none. The reference agent has no client of qb's gateway; the port map,
-`/home/dev/ummanu-data/instance/state/knowledge/projects/ulei/hermes-port-map-u2b.md`, has no
-entry for it.
+Reference: there is none. The reference agent has no client of qb's gateway; the port map
+(kept outside this repository) has no entry for it.
 
 ## Decision
 

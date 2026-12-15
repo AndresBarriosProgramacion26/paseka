@@ -3,7 +3,9 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/engine
-Amended by: ADR-0107 (the deadline of `pointers` is `garden.pointers_deadline_ms`, default 400 ms, instead of 150 ms).
+Amended by: ADR-0107 (the deadline of `pointers` is `garden.pointers_deadline_ms`, 750 ms in the engine when unset, instead of 150 ms).
+Amended by: ADR-0156 (section 2: an owner turn gets the text of facts from `search` in place of
+pointers), ADR-0143 (the goal lines share the turn's ephemeral context).
 
 ## Context
 
@@ -45,6 +47,12 @@ places where the engine departs from its letter.
   `THIRD_PARTY_NOTICES.md#ref-agent`), with the file of the garden as its provider.
 
 ### 2. Pointers on owner turns
+
+Replaced by ADR-0156 section 0: the call is C7 `search` with `k` 8, `private` and `no_miss`, and
+the `<memory-context>` fence holds the facts' text, at most 8 facts and 1,500 characters, under a
+header that says they may be used directly. The deadline is `garden.pointers_deadline_ms`
+(ADR-0107), 750 ms in the engine when unset. When the call happens, what a failure does and where
+the lines go are as below.
 
 - At the start of every turn whose input the owner sent (C6 `submit_turn`, `ulei-engine run`
   without `--event`), with `garden.socket` set, the engine sends the prompt, trimmed, to C7

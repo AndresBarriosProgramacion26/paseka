@@ -1,9 +1,12 @@
 # ADR-0147: The crate `plugin-activity`, the program of the activity plugin (phase 1)
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/plugin-activity, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/activity, contract:C12, crates/api, crates/core, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
 Amended by: ADR-0177 (section 1: `[[event]]` leaves the manifest, so activity emits no own events, `activity.day_changed` included, and its package has no `schema/events.json`).
+Amended by: ADR-0160 (phase 2 below: sources are connectors that send data types, so the package
+has no `[[uses]]` and no `activity_source_sync`), ADR-0152 (the built-in kinds, and the question
+about a device's type), ADR-0165 and ADR-0167 (weight and sleep come from the core's data layer).
 Relates to: ADR-0141 (the activity plugin "Sport and movement", its phases and the owner's answers),
 ADR-0133 and ADR-0144 (the nutrition and finances crates, the pattern), ADR-0129 (C12 and the
 host), ADR-0130 (paseka-api and the web client, section 10: a plugin's settings have one place),
@@ -92,6 +95,10 @@ owner's data with no list in the package; the calorie balance is out of scope.
   `source_map` already; `origin` takes only `chat` and `web` now.
 
 ## Phase 2: sources (garmin)
+
+Replaced by ADR-0160: garmin is a connector, and activity reads the data types `steps_day` and
+`workout` with `[[reads]]`. What stays from below is how an entry of a source is kept: `origin`,
+`source_ref`, no second entry, and a deleted one is never brought back.
 
 ADR-0141 section 4 and the owner's answer 3, on the side of `activity`; the source plugin itself
 is the garmin record, ADR-0151. Nothing of a device is compiled into this crate: it reads a source only

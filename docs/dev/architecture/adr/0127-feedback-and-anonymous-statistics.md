@@ -1,8 +1,11 @@
 # ADR-0127: Feedback and anonymous statistics: the crate `paseka-feedback`, signals of an unhappy owner and a missed result, local cases, batches the owner approves by their exact bytes, and bug reports the owner's model drafts and the owner sends
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-11-30
 Affects: none
+Not built: phases 3 to 5 of section 14 (signals the model notes, labels of the night, the dashboard
+page, plugin signals, the gate), and the daily digest at `feedback.ask_at`: the digest comes only
+on `/feedback`.
 Relates to: ADR-0002 (module classes), ADR-0028 (turn identity), ADR-0033 (owner commands of the channel), ADR-0035 (speech to text), ADR-0095 (disputes of hive cards), ADR-0102 (background jobs), ADR-0042 and ADR-0103 (units, slices, IO and CPU classes), ADR-0071 (the hive's tools and its CLI over the wire), ADR-0078 (the night gardener), ADR-0088 (reactions in the owner chat), ADR-0091 (hardware profiles), ADR-0092 (the debug trace), ADR-0097 (`paseka-tg notify`), ADR-0099 (`uncertain` events), ADR-0101 (the hive's direct fallback), ADR-0108 (one SQLite writer per file), ADR-0109 (build identity), ADR-0114 (the one-command install), ADR-0116 (the event journal and `report export`), ADR-0118 (backup manifests), ADR-0125 (the eval suite, proposed), ADR-0126 (product plugins, proposed)
 
 > **Amended by ADR-0137** (2026-11-30): phase 2 (alpha) sends an approved document by one HTTPS

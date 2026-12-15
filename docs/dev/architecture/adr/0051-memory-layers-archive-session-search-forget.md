@@ -3,6 +3,10 @@
 Status: accepted
 Date: 2026-11-21
 Affects: crates/memory, crates/engine, crates/garden, contract:C6, contract:C7, contract:C8, contract:C9, contract:C10, dep:rusqlite, dep:serde_json, dep:rustix, dep:sha2, dep:miniz_oxide
+Amended by: ADR-0079 (sections 1 and 6: the forest exists, and `archive_search` reads it before the
+archive), ADR-0076 (section 2: an original over the body limit goes in parts), ADR-0172 (the
+journal opens at version 12 only, so the migrations of sections 3 and 4 are history), ADR-0179
+(section 4: `session_search` reaches what a compaction replaced).
 
 ## Context
 

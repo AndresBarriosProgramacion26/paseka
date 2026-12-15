@@ -1,8 +1,10 @@
 # ADR-0181: Spaces, fact visibility by provenance, guest turns and agents of other people (the contract with paseka-gate)
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-12-12
 Affects: crates/garden, contract:C7
+Built: step 1 of section 12 (see "Step 1 as built"). Steps 2 to 4 are a plan: no turn has a
+principal yet, and the engine asks the garden with no view.
 Relates to: ADR-0004 (the split of the A2A gate into a product and glue, C5), ADR-0083 (the gate's protocol updates in the owner's chat), ADR-0051 (memory layers: journal, archive, forest), ADR-0077 (the engine sees the garden), ADR-0046 and ADR-0047 (C7, `private`, sensitivity), ADR-0081 (provenance of facts), ADR-0096 (the judge of new facts and its supersede rule), ADR-0178 (night merges of entities), ADR-0128 (the stash), ADR-0022 (turn origin); paseka-gate ADR 0002 (no approve tool), 0006 (trust levels T0 to T3, shelves), 0011 (peer-turn protection levels), 0013 (tenant address and keys), 0017 (conversation trust), 0018 (source registry), 0020 (pairing and verified peers)
 
 ## Context

@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
 Amended by: ADR-0110 (a route without `context_length` takes the default window of the model qb pins to it); the amendment of 2026-12-15 in section 4 (a session over the threshold is compacted while idle in `serve`; a turn compacts between its steps only from the emergency limit).
+Amended by: ADR-0168 (the rough token estimate is calibrated on the engine's own requests and
+charges thinking), ADR-0179 (old tail output is replaced by pointers, and the summary's template),
+ADR-0098 (the pruning pass over old tool output before compaction).
 
 ## Context
 

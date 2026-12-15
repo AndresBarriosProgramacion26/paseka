@@ -12,9 +12,8 @@ with its prose contract in `docs/api.md`. ADR-0003 pins qb in `ecosystem.lock` a
 `/v1` API as C4; one change bumps the pin together with every contract vendored from it.
 
 Reference: there is no reference. The gateway contract is qb's own and is not ported from the
-reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map,
-`/home/dev/ummanu-data/instance/state/knowledge/projects/ulei/hermes-port-map-u2b.md`, has no
-entry for it.
+reference agent (`THIRD_PARTY_NOTICES.md#ref-agent`); the port map
+(kept outside this repository) has no entry for it.
 
 ## Decision
 

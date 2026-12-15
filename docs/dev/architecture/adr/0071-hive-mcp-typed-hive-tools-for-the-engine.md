@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-25
 Amended by: ADR-0074 (a `hive-mcp` line in `ulei status`; the rollback stops `ulei-hive-mcp.service`), ADR-0082 (the timing flags of `hive_create`: reminders and series through the hive), ADR-0086 (the read-only snapshot tools `hive_inspect`, `hive_health`, `hive_file` and the filters of `hive_list`).
 Affects: crates/hive-mcp, dep:ulei-contracts, dep:serde_json, contract:C2, contract:C9, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, ci/hive_mcp_budget.py, ci/units_run.py, docs/dev/runbooks/mvp-pilot-cutover.md, .github/workflows/ci.yml
+Amended by: ADR-0095 (`hive_resolve`), ADR-0101 (`hive_reminder` and the series tools), ADR-0103
+(`urgent`), ADR-0140 (the tools of detached turns), ADR-0157 and ADR-0182. The title's five tools
+are now those of `contracts/c2-mcp-tools.json`.
 
 ## Context
 

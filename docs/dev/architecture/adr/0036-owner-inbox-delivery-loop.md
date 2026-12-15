@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-19
 Affects: crates/core, crates/engine, crates/channels, crates/runtime-adapters, contract:C6
 Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn, the due time of an orphaned `processing` row, the delivery time scale), ADR-0052 (the files of an inbox answer are parts of its delivery), ADR-0169 (a claimed `garden_miss` is settled `silent` without an `inject`).
+Amended by: ADR-0135 (sections 5, 6 and 11: an inbox turn taken without a delivery report is handed
+over again, at most three times), ADR-0143 and ADR-0139 (kinds with a policy of their own in
+section 4), ADR-0170 (section 11: the engine drains at a stop).
 
 ## Context
 
@@ -136,6 +139,10 @@ body therefore carries the prompt instead of the payload (section 8).
 
 ### 5. The injected turn in the engine
 
+Amended by ADR-0135 section 1: `inbox_turns` first offers the oldest turn a channel took and never
+reported, running or ended, at most `serve::MAX_HANDOVERS` (3) times in all, and only then the
+oldest turn not yet handed over.
+
 - `inject` and `is_idle` see the owner session free when no turn runs, none is queued, a
   channel holds `inbox_turns` for it, and the owner key has a session in the journal; an
   `inject` that finds it not free answers `accepted: false` with `retry_after_s` 15
@@ -159,6 +166,10 @@ body therefore carries the prompt instead of the payload (section 8).
   `status` shows it as `TurnReport.delivery`, kept as long as the report.
 
 ### 6. The quiet turn in `ulei-tg`
+
+Amended by ADR-0135 section 1: a turn whose read ended without a report is handed over again and
+its answer is sent by the next reader; an event that still ends `uncertain` goes to the agent first
+(ADR-0135 section 3).
 
 - An `inbox` thread holds `inbox_turns` for the direct-chat key of each `telegram.owner_ids` id
   (ADR-0033 section 3), so only the owner's direct chat can take an inbox turn. One stderr line
@@ -301,7 +312,7 @@ port them.
 | The turn starts at the `inject` accept and C1 `start` follows; a row whose `start` never ran (a failed `start`, a consumer killed after the accept) is offered again after its lease, and the engine answers that later claim with the turn it recorded for the event, so the turn runs once (ADR-0037 section 3) | `Receipt.begin` marks the row `processing` before the agent runs and stops the turn when the lease is no longer owned; a crash kills consumer and agent together, so a row back in `pending` never had a turn | `inject` names the session only in its answer, and consumer and agent die separately. With one consumer and a 120 s lease, `start` fails only on a store failure. |
 | Identity checks: the owner session is `engine.owner_session`; `ulei-tg` holds `inbox_turns` only for the direct chats of `telegram.owner_ids` and the engine refuses other keys; no multi-profile refusal, thread or profile check | `Bridge.tick` checks `multiplex_profiles`, the entry's origin (telegram, owner chat and user, direct chat, no thread, profile), the session key and `_is_user_authorized` | One engine serves one owner session from its configuration; `ulei-tg` has no topics or profiles, and its owner ids are its authorization (ADR-0033). |
 | Owner input that `ulei-tg` still holds (the turn coalescer's window, up to `telegram.coalesce_max`; an owner turn's final reply being sent) does not block a claim | `Bridge.blocked` checks `_text_debounce_buffers` and `_active_sessions` | The engine does not see the channel's buffers. Such input reaches the engine as a prompt queued behind the inbox turn and runs as its own turn right after it. |
-| No drain, startup-restore, emergency-stop or session-cap condition | `Bridge.blocked` checks `_draining`, `_external_drain_active`, `_startup_restore_in_progress`, `agent.estop.is_engaged` and `_active_session_limit_message` | The engine has no drain or restore (ADR-0028 section 8, ADR-0029 section 3), no emergency-stop switch (the owner's emergency path is `interrupt`, port map R4) and no session cap; a stopping engine refuses connections, which step 3 treats as busy. |
+| No drain, startup-restore, emergency-stop or session-cap condition | `Bridge.blocked` checks `_draining`, `_external_drain_active`, `_startup_restore_in_progress`, `agent.estop.is_engaged` and `_active_session_limit_message` | The engine refuses new turns while it drains (ADR-0170) and restores nothing (ADR-0028 section 8), it has no emergency-stop switch (the owner's emergency path is `interrupt`, port map R4) and no session cap; a stopping engine refuses connections, which step 3 treats as busy. |
 | `inbox_turn_active` has no code of its own | `inbox_turn_active`, through which the `run.py` hunk `@@ -29370` skips `_dequeue_pending_event` in an inbox turn | The engine never merges a queued prompt into a running turn (ADR-0028 section 2). |
 | `owns_recovery` has no code of its own | `owns_recovery`, through which the `session.py` hunk `@@ -3326` excludes inbox turns from the `restart_interrupted` resume | The engine resumes nothing after a restart (ADR-0028 section 8); the C1 `recover` marks an unsettled turn `expired-processing`. |
 | The root comes from `inbox.root`; no profile-home check | `start` runs only in one profile's home | ulei has no profiles; the deployment names the root. |

@@ -1,8 +1,12 @@
 # ADR-0177: C12 1.0: a stable core of the plugin contract, own plugins, rights, connectors in the manifest and own data types
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-12-08
 Affects: contract:C12
+Not built: section 6 (`rights.archive_write`, `archive_put`), section 7's `paseka plugin tools`,
+section 10 (the consent screen and the tab "Rights"; the rights are printed by `paseka plugin
+install`), section 11 (`paseka plugin types` and the similarity warning), the 10-minute floor of
+section 15 (every job has the 15-minute floor), section 16.
 Amends: ADR-0129 (section 1, the version rule; section 5, where the program is found), ADR-0151 (sections 2 and 3, the network and secret rights), ADR-0154 (section 3, the rights shown at install; section 4, the personal plugin), ADR-0159 (section 1, "a plugin does not hold credentials"; section 6, the registry is only a compiled table), ADR-0160 (section 1, who writes from which run; section 8, the third-party connector's `[check]`), ADR-0167 (section 2, how the list of core types grows; section 9, the limits and the hint of a user type), ADR-0125 (the plugin evals: the scenario id `plugin.<name>.<scenario>` allows `_` in `<name>`)
 Relates to: ADR-0153 (the weekly release), ADR-0175 (C12 0.5.0), ADR-0126 (product plugins), ADR-0128 (the stash, /secret), ADR-0056 and ADR-0059 (the broker, C11, the archive's sources), ADR-0119 (the TOML subset), ADR-0125 (the plugins' eval scenario ids)
 

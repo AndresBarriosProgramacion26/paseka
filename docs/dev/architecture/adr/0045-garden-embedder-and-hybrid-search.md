@@ -61,7 +61,8 @@ builds every feature without network access to model files or runtime libraries.
      3c), else over `Store::vectors` of the embedder's model; the dense side sees the raw
      query, the lexical side the cleaned one;
    - weighted RRF: each ranking counts an item once at its first rank `r` (from 1) and adds
-     `weight / (rrf_k + r)`; ties by id; defaults `rrf_k = 0`, weights 1 and 1, 100 candidates;
+     `weight / (rrf_k + r)`; ties by id; defaults `rrf_k = 60`, dense weight 2, lexical weight 1,
+     100 candidates (the amendments below say how they were measured; the first were 0, 1 and 1);
    - without an embedder (or with dense weight 0) the search is lexical only;
    - a reranker (`rerank::Reranker`) reorders the fused hits before they are cut to `k` or
      gated into pointers; it cannot add or drop a hit, and `NoReranker` keeps the fused order;
@@ -181,6 +182,8 @@ reference agent (`ref-agent` in `THIRD_PARTY_NOTICES.md`) to port as they are:
   corpus; its thresholds are set on the real corpus by the procedure of ADR-0050.
 
 ## Amendment 2026-12-03: default `rrf_k = 5`, dense weight 2
+
+The dense weight stands; `rrf_k = 5` was replaced by 60 in the next amendment.
 
 `SearchParams::at` now defaults to `rrf_k = 5` (`search::RRF_K`) and dense weight 2
 (`search::DENSE_WEIGHT`); the lexical weight stays 1, `candidates` 100, `history_weight` 0.1

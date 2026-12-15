@@ -1,6 +1,6 @@
 # ADR-0144: The crate `plugin-finances`, the program of the finances plugin (phase 1)
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/plugin-finances, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/finances, contract:C12, crates/api, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
 Relates to: ADR-0142 (the finances plugin, its phases and the owner's answers), ADR-0133 (the

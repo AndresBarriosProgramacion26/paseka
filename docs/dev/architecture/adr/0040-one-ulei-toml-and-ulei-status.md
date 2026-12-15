@@ -4,6 +4,9 @@ Status: accepted
 Date: 2026-11-20
 Amended by: ADR-0074 (a `hive-mcp` line, last, which never decides the exit status); ADR-0099 (`, reconciled <n>` on the `queue` line).
 Affects: crates/contracts, crates/core, crates/engine, crates/channels, contract:C1, contract:C4G, contract:C6, contract:C9
+Amended by: ADR-0072, ADR-0119 and ADR-0136 (section 1: a library crate may hold shared code, and
+the strict TOML subset is `paseka-toml-subset`), ADR-0109 (section 5: the status lines name each
+daemon's build), ADR-0170 (section 7: the engine drains).
 
 ## Context
 
@@ -23,14 +26,19 @@ section 1), C4G `GET /v1/health` and `GET /v1/model/routes` of the qb gateway (A
 no queue counts, and nothing on the wire tells whether `ulei-tg` runs: it serves no socket.
 
 Reference: there is none for the file format. The reference's config and setup wizards
-(`hermes_cli/`) are on the "not ported" list of the port map, section «Установка и визарды»,
-`/home/dev/ummanu-data/instance/state/knowledge/projects/ulei/hermes-port-map-u2b.md`. For the
+(`hermes_cli/`) are on the "not ported" list of the port map (kept outside this
+repository), section «Установка и визарды». For the
 status the reference is the gateway's start, stop and status in `gateway/run.py`
 (`THIRD_PARTY_NOTICES.md#ref-agent`); section 7 has one row per behaviour.
 
 ## Decision
 
 ### 1. Where the one parse lives
+
+Amended by ADR-0119: the reader of the subset moved out of the contracts crate into the library
+crate `paseka-toml-subset` (ADR-0072 admits such crates for named users), shared with the policy of
+`paseka-priv` and the manifests of `paseka-backup`. The catalogue of keys, the checks against it
+and the env-file reader stay where option A puts them.
 
 | Option | Bytes per binary (estimate) | Rules touched |
 |---|---|---|
@@ -228,7 +236,7 @@ Contract gaps:
 | The in-flight agent count `active_agents` (`run.py` `_persist_active_agents`) | Ported as the owner session's `running` and queue depth from C6 `status` | One engine serves one owner session (ADR-0036 section 11) |
 | `/status` in chat: session key and title, model and provider, context use, token totals, running agent, queue depth, connected platforms (`gateway/slash_commands.py` `_handle_status_command`, dispatched from `run.py`) | Ported in part on the command line: session key, running or idle, queue depth, the route alias in place of model and provider (port map R1), the channel; not ported: title, context use, token totals | Those three are read from the session journal, which `ulei status` does not open (it opens no SQLite); a `/status` chat command is not part of this record |
 | `exit_reason` and the `startup_failed` state kept for the next reader (`run.py` start path) | Not ported: the failed daemon's one stderr line is in the supervisor's journal; `ulei status` shows `down` with the connect error | No state file (first row) |
-| `draining` while the gateway refuses new turns (`run.py` drain path) | Not ported | The engine has no drain (ADR-0028 section 8) |
+| `draining` while the gateway refuses new turns (`run.py` drain path) | Not ported | The engine drains since ADR-0170; `ulei status` does not name the state |
 | `--replace` stops a running gateway before start; the PID file and runtime lock refuse a second one (`start_gateway`, `acquire_gateway_runtime_lock`, `write_pid_file`) | Not ported | The supervisor runs one unit of each daemon; the inbox's single consumer is `consumer.lock` (ADR-0036 section 1) |
 | Respawn-storm check, planned stop and restart markers, takeover marker (`gateway/status.py` `record_start_and_check_storm`, `write_planned_stop_marker`, `write_takeover_marker`, used by `run.py`) | Not ported | Restart policy is the supervisor's (systemd units, later work) |
 

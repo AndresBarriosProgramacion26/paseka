@@ -2,7 +2,9 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/systemd/paseka-backup-replicate.service, deploy/litestream.toml, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, ci/units_run.py, ci/litestream_pin.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/dev/architecture/module-map.md, docs/dev/architecture/adr/0115-local-restic-backup.md, ci/priv_run.py, README.md, AGENTS.md
+Affects: crates/backup, crates/toml-subset, crates/priv, bin:paseka-backup, dep:paseka-contracts, dep:paseka-toml-subset, dep:rusqlite, dep:sha2, dep:serde_json, dep:rustix, Cargo.toml, Cargo.lock, deploy/backup.sh, deploy/systemd/paseka-backup.service, deploy/systemd/paseka-backup.timer, deploy/systemd/paseka-backup-replicate.service, deploy/litestream.toml, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/backup_run.py, ci/install_run.py, ci/bootstrap_run.py, ci/units_run.py, ci/litestream_pin.py, .github/workflows/ci.yml, docs/runbooks/backup-restore.md, docs/dev/architecture/module-map.md, ci/priv_run.py, README.md, AGENTS.md
+Amended by: ADR-0176 (sections 4.2, 6 and 11: the nightly budget is a warning the secretary passes
+on), ADR-0163 (the R2 target of the replicas, set up from the saved Cloudflare token).
 Amends: ADR-0115 (sections 2 to 10: the program, its config, the covered paths, the database copies, the retention, the unit, the restore, the failures and the CI check), ADR-0073 (sections 2 and 4 to 7: a command whose stdout is the caller's file descriptor; section 2: its TOML subset moves into a library crate)
 Relates to: ADR-0057 (the encrypted external copy in the same binary), ADR-0072 (library crates), ADR-0103 (the background class), ADR-0108 (WAL databases), ADR-0117 (`sudo` and the sandbox of a user unit), ADR-0163 (the R2 target of the replicas)
 

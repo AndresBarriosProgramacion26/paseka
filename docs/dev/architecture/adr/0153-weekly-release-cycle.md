@@ -143,13 +143,10 @@ sections above, they replace them; the rest stands.
   checkout refuses to install a channel's newest release when the account already runs a newer one
   (ADR-0173, no downgrades). `--print-tag` prints the tag an install would take. `paseka doctor`
   says when a newer release of the installed channel is out (its `update` line, never a failure).
-- **Until the first stable release.** Every release so far is a pre-release `v0.1.0-alpha.N`, so
-  GitHub marks none latest. Until there is one, channel stable takes the newest release as nightly
-  does and says so on stderr. The first stable release is the first Saturday release under this
-  cycle: the tag `v0.1.0` on `release/0.1`, which `release.yml` publishes without `--prerelease`.
-  GitHub marks it latest, and from then on the README's command installs it (`v0.1.0` sorts after
-  every `v0.1.0-alpha.N`, so every alpha install upgrades to it). Workflow `channels.yml` checks
-  daily that main's script installs what GitHub marks latest.
+- **The first stable release** is `v0.1.0` of 2026-12-12 on `release/0.1`. GitHub marks it latest,
+  so the README's command installs it, and every alpha install upgrades to it (`v0.1.0` sorts
+  after every `v0.1.0-alpha.N`). Workflow `channels.yml` checks daily that main's script installs
+  what GitHub marks latest.
 
 ### The week (replaces the days of section 1 and section 4)
 

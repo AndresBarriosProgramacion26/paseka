@@ -1,6 +1,6 @@
 # ADR-0145: The dashboard reads the hive through a long-lived reader and answers from its snapshot
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/api, hive-py, docs/dev/architecture/adr/0130-paseka-api-and-the-web-client.md
 Relates to: ADR-0130 section 8 (the agents' board), ADR-0068 (the Python hive), ADR-0086 (`inspect`)

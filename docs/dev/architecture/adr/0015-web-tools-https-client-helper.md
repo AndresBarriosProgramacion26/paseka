@@ -3,6 +3,8 @@
 Status: accepted
 Date: 2026-11-17
 Affects: crates/engine, dep:ureq, dep:rustls, dep:ring, dep:webpki-roots
+Amended by: ADR-0183 (section 1: `ureq` comes with `rustls-no-provider` and `rustls-webpki-roots`,
+and every agent names the `ring` provider itself).
 
 ## Context
 
@@ -34,9 +36,9 @@ HTTPS and takes the TLS stack fixed here.
 
 | Crate | Features | Why |
 |---|---|---|
-| `ureq` 3 | `default-features = false`, `rustls` | Blocking HTTP/1.1 client without an async runtime. Its `rustls` feature brings rustls with TLS 1.2 and 1.3, the `ring` provider and the `webpki-roots` store. |
-| `rustls` 0.23 | via `ureq` | TLS in Rust; no OpenSSL. |
-| `ring` 0.17 | via `ureq` | Crypto provider. 778,112 B smaller than `aws-lc-rs` (section 4). Its C and assembly build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
+| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | Blocking HTTP/1.1 client without an async runtime, with rustls for TLS 1.2 and 1.3 and the `webpki-roots` store. The feature `rustls` is not used: it picks a provider by itself (ADR-0183). |
+| `rustls` 0.23 | `ring` | TLS in Rust; no OpenSSL. |
+| `ring` 0.17 | via `rustls` | Crypto provider. 778,112 B smaller than `aws-lc-rs` (section 4). Its C and assembly build with the `cc` toolchain that the musl build already needs for bundled SQLite. |
 | `webpki-roots` 1 | via `ureq` | Mozilla roots compiled in. No file read at run time, the same trust on every host and in a static musl binary, pinned by `Cargo.lock`. |
 
 Not enabled: `gzip` (+45,184 B measured), `brotli`, `charset`, `json`, `cookies`,

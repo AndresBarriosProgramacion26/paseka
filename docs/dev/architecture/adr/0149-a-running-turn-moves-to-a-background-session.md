@@ -1,6 +1,6 @@
 # ADR-0149: A running turn's journal home moves to a background child session
 
-Status: proposed
+Status: accepted
 Date: 2026-12-01
 Affects: crates/engine, contract:C8
 Relates to: ADR-0014 (the session journal), ADR-0140 (the background head; section 2 points 1
