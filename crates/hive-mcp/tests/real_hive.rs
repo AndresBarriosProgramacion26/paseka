@@ -1074,6 +1074,13 @@ fn a_turn_end_notice_marks_its_turn_cards_run_due_once_on_the_real_hive() {
         "turn-ended refused: no card has a run whose job is -t:7"
     );
 
+    // A registration records its urgent admission in the host gate's state, which the
+    // dispatcher's first tick writes; no dispatcher runs here, so the store gets that state.
+    store_python(
+        &dir.0,
+        "import json, sqlite3, sys, time; c = sqlite3.connect(sys.argv[1]); c.execute(\"INSERT INTO meta(key,value,at) VALUES('resource_gate',?,?)\", (json.dumps({'reason': None}), time.time())); c.commit()",
+        &[],
+    );
     let registered = server.call(
         &session,
         "hive_register_turn",
