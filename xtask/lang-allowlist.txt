@@ -68,7 +68,8 @@ input  crates/garden/tests/profile.rs
 input  crates/garden/tests/search.rs
 input  crates/garden/tests/serve.rs
 input  crates/garden/tests/tokenizer_golden.rs
-input  crates/hive-mcp/src/tools.rs
+input  crates/hive-mcp/src/tools/check.rs
+input  crates/hive-mcp/src/tools/mod.rs
 input  crates/memory/tests/archive.rs
 input  crates/memory/tests/serve.rs
 input  crates/plugin-activity/tests/tools.rs
