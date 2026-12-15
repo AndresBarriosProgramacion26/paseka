@@ -97,7 +97,7 @@ debt   ci/encoder_golden.py 4
 debt   ci/garden_run.py 11
 debt   ci/judge_eval.py 2
 debt   contracts/c12-plugin.schema.json 2
-debt   crates/api/src/board.rs 18
+debt   crates/api/src/board/view.rs 18
 debt   crates/api/src/gzip.rs 1
 debt   crates/api/src/web/app.js 5
 debt   crates/api/src/web/base.css 1
