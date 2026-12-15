@@ -43,10 +43,10 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use self::schema::{MEMORY_BOUND, create, user_version};
 use self::unit::Depth;
-use crate::model::{Attrs, Entity, EntityId, EntityKind, ModelError, TtlTable};
+use crate::model::{Attrs, Domain, Entity, EntityId, EntityKind, ModelError, TtlTable};
 
+pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
-pub use self::entities::{parse_domains, starting_domains};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
 pub use self::schema::{ALPHA9_VERSION, SCHEMA_VERSION};
@@ -339,4 +339,13 @@ impl Store {
             .map(Some)
             .ok_or_else(|| StoreError::NotFound(format!("entity {OWNER}")))
     }
+}
+
+/// The starting domains of the garden, each bound to a Wikidata class, parents first.
+///
+/// # Errors
+///
+/// [`StoreError::Corrupt`] if the built-in data does not parse.
+pub fn starting_domains() -> Result<Vec<Domain>, StoreError> {
+    parse_domains(include_str!("starting_domains.json"))
 }

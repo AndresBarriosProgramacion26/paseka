@@ -300,15 +300,6 @@ impl Store {
     }
 }
 
-/// The starting domains of the garden, each bound to a Wikidata class, parents first.
-///
-/// # Errors
-///
-/// [`StoreError::Corrupt`] if the built-in data does not parse.
-pub fn starting_domains() -> Result<Vec<Domain>, StoreError> {
-    parse_domains(include_str!("../starting_domains.json"))
-}
-
 /// Parses domains from a JSON array of `{"slug", "label", "qid"?, "parent"?}` objects.
 ///
 /// # Errors
