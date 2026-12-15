@@ -40,8 +40,8 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<HIVE_TASK>` | A small task the owner hands to the hive, in the words used with the old runtime. |
 | `<HIVE_CLI>` | The hive's CLI as the deployment's hive runs it: the absolute path of the interpreter that has the hive's packages, a space, the absolute path of its `scripts/hive.py`. |
 | `<HIVE_CONFIG>` | The absolute path of the hive's TOML config (its `HIVE_CONFIG`). |
-| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store and `dispatcher.lock`), `workspaces` and `results_dir`. |
-| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store and `dispatcher.lock`. |
+| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store, `dispatcher.lock` and `dispatcher.wake`), `workspaces` and `results_dir`. |
+| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store, `dispatcher.lock` and `dispatcher.wake`. |
 | `<ESCALATIONS_COMMAND>` | The deployment's read-only command that prints its escalations as a JSON list of `{"id": string, "created_at": unix seconds, "read": boolean}`, as a TOML list of strings. |
 | `<BRIDGE_UNIT>` | The user unit of the MCP bridge whose journal says `token refresh refused`. |
 | `<HIVE_MCP_PORT>` | A free loopback TCP port for `paseka-hive-mcp`. |
