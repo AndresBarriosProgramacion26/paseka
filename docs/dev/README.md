@@ -7,7 +7,7 @@ Documentation for people who build paseka. What an owner needs to install and ru
   [module map](architecture/module-map.md), [engine size](architecture/engine-size.md) and the
   [encoder engine notes](architecture/encoder/)
 - [Modules](modules.md), [contracts](contracts.md), [development](development.md),
-  [testing](testing.md), [roadmap](roadmap.md)
+  [testing](testing.md), [roadmap](../../ROADMAP.md)
 - Internal runbooks: [MVP pilot, cutover and rollback](runbooks/mvp-pilot-cutover.md),
   [inbox shadow](runbooks/inbox-shadow.md),
   [the secretary's backup switch](runbooks/secretary-backup-switch.md),

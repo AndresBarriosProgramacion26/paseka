@@ -6,7 +6,9 @@ the source connectors' runner `paseka-connectors` (C10 client, C11) and the prod
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
-- S1 lands here: the owner inbox in Rust over the same `events.sqlite3` file and the same C1 packet (HMAC-SHA256, at-least-once, `id` idempotent), first in shadow mode next to the Python copy.
+- The owner inbox lives here: the daemon `paseka-inbox` over `events.sqlite3` and the C1 packet
+  (HMAC-SHA256, at-least-once, `id` idempotent). `paseka-inbox shadow` compares it with a live Python
+  inbox (ADR-0007 section 7).
 - The `paseka` binary is measured by `ci/budgets.sh`; keep it small and free of startup I/O.
 - Everything that opens `events.sqlite3` lives in the `paseka-inbox` binary; `paseka` links no SQLite and
   forwards `paseka inbox ...`, `paseka status ...` and `paseka doctor ...` to its sibling (ADR-0007,
@@ -203,7 +205,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x or, in the window `manifest::PREVIOUS`, 0.5.x; a refused
+  names a contract other than C12 1.0.x or 1.1.x (`manifest::CONTRACT`) or, in the window
+  `manifest::PREVIOUS`, 0.5.x; a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
   with the system's `tar` first; only plain files and directories under relative paths) into
