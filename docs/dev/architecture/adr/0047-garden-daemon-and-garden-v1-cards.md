@@ -10,6 +10,7 @@ Amended by: ADR-0156 (section 3b: an owner turn gets the text of facts from `sea
 section 5: a miss query that looks secret is kept like any other), ADR-0096 (section 4:
 `garden.edge.reconcile_min_cosine` is gone; section 6: the worker computes hints for the night's
 judge in place of top-k reconciliation), ADR-0171 (the released model is e5-small).
+Takes over: ADR-0048, ADR-0049 (the last section).
 
 ## Context
 
@@ -676,3 +677,21 @@ already strips Latin diacritics (`remove_diacritics 2`).
   comes from the procedure of ADR-0050.
 - With the embedder enabled the daemon starts only with a loaded model, and a lexical-only
   answer after a helper failure is marked as such in the answer and in `health`.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0048: `rustix` in the garden crate for the daemon's peer uid
+
+- `crates/garden` takes `rustix` from the workspace for two reads std does not have:
+  `sockopt::socket_peercred` (feature `net`), the peer check of every connection of section 2, and
+  `geteuid` (feature `process`), the uid the daemon serves and owns its socket directory with.
+  Neither needs `unsafe` in the crate.
+
+### From ADR-0049: `hmac` and `sha2` in the garden crate for the MAC of `garden_miss`
+
+- `crates/garden` takes `hmac` and `sha2` from the workspace, the versions `crates/core` signs and
+  checks C1 packets with, for the MAC of a `garden_miss` packet (section 5) alone. The producer key
+  is read once at start and held as the HMAC state. The inbox's own code cannot be shared across
+  the crate boundary (ADR-0001 section 3).

@@ -7,6 +7,7 @@ Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn
 Amended by: ADR-0135 (sections 5, 6 and 11: an inbox turn taken without a delivery report is handed
 over again, at most three times), ADR-0143 and ADR-0139 (kinds with a policy of their own in
 section 4), ADR-0170 (section 11: the engine drains at a stop).
+Takes over: ADR-0084, ADR-0169 (the last section).
 
 ## Context
 
@@ -343,3 +344,49 @@ Each card merges alone with the workspace green.
 - `ulei-tg` gains an `inbox` thread; `ulei-inbox serve` gains a `deliver` thread.
 - The kill test of the loop and the idle VmHWM line of `serve` with `inbox.deliver` are ADR-0037
   sections 6 and 7; the idle budgets of section 9 stay at 0.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0084: the delivery loop wakes on every writer of the root, and an unreachable engine is logged
+
+- Decision 1, one more wake source for section 3 above: `serve` with `inbox.deliver` runs a third
+  thread, `watch`, that blocks on an inotify watch (`IN_MODIFY`) of the root directory. Each batch
+  of events that names `events.sqlite3` sends one `()` into the channel a publish signals. The
+  store's journal mode is `DELETE`, so every commit of every writer writes that file: a row the
+  Python library writes without the socket is taken within milliseconds, and an idle root still
+  costs 0 wake-ups.
+- Decision 2: when the watch cannot be set up (the account's inotify limits are spent), `serve`
+  writes `paseka-inbox: owner inbox watch off (<error kind>); polling every 5 s`, and the loop
+  waits at most that long where it would wait for a publish. The idle wake-up budget does not hold
+  on such a host; it is the only such case.
+- Decision 3: a failed `is_idle` claims nothing (section 2 step 3). When its category differs from
+  the last one written, the loop writes one line `paseka-inbox: engine unreachable: <category>`:
+  the I/O error kind with `connect` or `io`, `timeout`, `engine runs as another uid`, `request too
+  large`, `malformed answer`, `invalid answer` or `error <C6 code>`, never a message. The first
+  answer after it writes `paseka-inbox: engine reachable again`. A failing engine costs two lines,
+  not one per tick.
+- Decision 4: on a host whose engine is the system unit, `paseka-inbox.service` gets no drop-in
+  with a non-empty `ReadWritePaths=`: it brings back the user namespace in which AppArmor refuses
+  the `connect` to the engine's socket (`docs/dev/runbooks/mvp-pilot-cutover.md`, part 6).
+
+### From ADR-0169: A `garden_miss` is settled in the owner inbox without an agent turn
+
+- Decision 1: when the packet the loop claims has the kind `garden_miss` (`deliver::takes_turn`),
+  the loop builds no model text and calls no engine method. `Inbox::settle_without_turn` moves the
+  leased row that holds the claim's lease to `done` with outcome `silent` in one statement, and the
+  loop goes on at once. The row keeps its packet, `attempts` 1 and no `session_id`; it is the
+  record of the miss.
+- Why: the turn that searched already had the empty answer, so a turn for the event told the agent
+  nothing new and cost a model call; another silence marker than `NO_REPLY_DONE` even brought the
+  event back.
+- Decision 2: `settle_without_turn` has no C1 wire operation and no counterpart in the Python
+  store. For a stale lease or a row that is not `leased` it changes nothing and the loop counts a
+  failed step (section 1); `recover` returns the row to `pending`, and the next claim settles it.
+- Decisions 3 and 4: the garden still signs and publishes every miss (ADR-0047 section 5). Misses
+  are not collected into the next owner turn: the engine never reads the inbox, and nothing in that
+  turn would act on them.
+- The busy check still comes before the claim, so a miss waits as `pending` while the owner session
+  is busy; then the loop settles the waiting ones one after another without a tick between them. A
+  `garden_miss` never ends `uncertain` through a turn.

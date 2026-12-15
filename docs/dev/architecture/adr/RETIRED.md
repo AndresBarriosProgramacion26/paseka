@@ -20,9 +20,20 @@ ADR-NNNN" there, which keeps the numbers of its old sections.
 | 0029 | signals of `ulei-engine run` through `signal-hook` | ADR-0170, "From ADR-0029" | `71cfaa33:0029-engine-run-signals-signal-hook.md` |
 | 0030 | `signal-hook` declared in the workspace dependencies | the root `Cargo.toml`, `[workspace.dependencies]` | `71cfaa33:0030-signal-hook-workspace-dependency.md` |
 | 0039 | request ids of the engine tagged per run of a turn (C8 0.6.0) | ADR-0038, "From ADR-0039" | `71cfaa33:0039-engine-tagged-request-ids.md` |
+| 0041 | C9 0.1.0, the key catalogue of `ulei.toml` | ADR-0040, "From ADR-0041" | `71cfaa33:0041-c9-key-catalogue-of-ulei-toml.md` |
+| 0043 | The garden and its retrieval as the crate `ulei-garden` | ADR-0044, "From ADR-0043" | `71cfaa33:0043-garden-crate.md` |
+| 0048 | `rustix` in the garden crate for the daemon's peer uid | ADR-0047, "From ADR-0048" | `71cfaa33:0048-garden-rustix-peer-uid.md` |
+| 0049 | `hmac` and `sha2` in the garden crate for the MAC of `garden_miss` | ADR-0047, "From ADR-0049" | `71cfaa33:0049-garden-hmac-sha2-for-garden-miss.md` |
+| 0050 | The garden's real gold: the run outside the repository and its targets | ADR-0045, "From ADR-0050" | `71cfaa33:0050-garden-real-gold-procedure-and-targets.md` |
+| 0053 | `ulei-engine` static size limit of 4 MiB | ADR-0027, "From ADR-0053" | `71cfaa33:0053-engine-static-size-4-mib.md` |
 | 0058 | The archive contract C10 0.1.0 and the `[memory]` keys of C9 | C10 (`contracts/c10-archive.schema.json`) and ADR-0051 | `71cfaa33:0058-memory-archive-contract-c10.md` |
 | 0066 | `signal-hook` in `core` for `ulei-connectors serve` | ADR-0056 section 4 | `71cfaa33:0066-connector-serve-signal-hook.md` |
+| 0081 | Garden provenance weight; the memory unit's limit | ADR-0045, "From ADR-0081" | `71cfaa33:0081-garden-provenance-weight-memory-unit-limit.md` |
+| 0084 | the delivery loop wakes on every writer of the root, and an unreachable engine is logged | ADR-0036, "From ADR-0084" | `71cfaa33:0084-inbox-watch-for-library-writers.md` |
 | 0089 | never used | no such record was ever merged | none |
 | 0105 | never used | never merged (pull request #269); ADR-0117 has the decision taken instead | none |
 | 0106 | Hive transitions (reserved) | never written: the number was reserved | `71cfaa33:0106-hive-transitions.md` |
+| 0132 | `paseka-tg` size: opt-level "z" for the package `paseka-channels` | ADR-0027, "From ADR-0132" | `71cfaa33:0132-channel-size-opt-level-z.md` |
+| 0164 | `paseka-tg` size: opt-level "z" for the package `rustls` | ADR-0027, "From ADR-0164" | `71cfaa33:0164-rustls-size-opt-level-z.md` |
+| 0169 | A `garden_miss` is settled in the owner inbox without an agent turn | ADR-0036, "From ADR-0169" | `71cfaa33:0169-garden-miss-takes-no-agent-turn.md` |
 | 0174 | never used | no such record was ever merged | none |

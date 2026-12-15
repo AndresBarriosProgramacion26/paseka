@@ -7,6 +7,7 @@ Affects: crates/contracts, crates/core, crates/engine, crates/channels, contract
 Amended by: ADR-0072, ADR-0119 and ADR-0136 (section 1: a library crate may hold shared code, and
 the strict TOML subset is `paseka-toml-subset`), ADR-0109 (section 5: the status lines name each
 daemon's build), ADR-0170 (section 7: the engine drains).
+Takes over: ADR-0041 (the last section).
 
 ## Context
 
@@ -307,3 +308,25 @@ run from a shell can read other sockets than a unit that sets them.
   C9 change with its changelog entry.
 - `ulei status` reaches every component only over its socket and stays usable while any of them
   is down.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0041: C9 0.1.0, the key catalogue of `ulei.toml`
+
+- `contracts/c9-paseka-toml.schema.json` holds the sections and keys of `paseka.toml`: every
+  section closed, every key with a kind of section 2 above, the item sections
+  (`engine.routes.<alias>`, `engine.mcp.<name>`) as `patternProperties` of `^[A-Za-z0-9_-]+$`, the
+  bare TOML key. No key holds a secret value.
+- Its index entry carries `generate: keys` and the example file. `cargo xtask gen-contracts` writes
+  the module `generated::c9` with `Kind` and `KEYS`, the dotted key patterns (`*` for one item
+  name) with their kinds, and no fixture test: C9 is exempt from the generated types and the
+  fixture round trip of ADR-0005.
+- The fixtures of C9 are TOML, parsed by `xtask` into the JSON document the schema checks; `cargo
+  xtask contracts` checks `docs/paseka.example.toml` the same way.
+- The walk over the catalogue accepts only closed sections, the one item pattern, `$ref` to
+  `$defs`, and key schemas of `type` alone or of `type: string` with an `enum` of strings; any
+  other construct fails the generation. An `enum` lists the values the binary that reads the key
+  accepts, and that binary refuses any other with its `<key> <rule>` error.
+- A new key is a C9 change with its changelog entry, fixtures and example line.

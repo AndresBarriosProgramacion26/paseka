@@ -6,6 +6,7 @@ Affects: crates/garden, dep:rusqlite, dep:serde_json
 Amended by: ADR-0156 (decisions 5 and 6: the garden checks no text for secret values; a secret
 pointer still needs a vault reference and stays out of the index), ADR-0096, ADR-0178 and ADR-0181
 (more tables and rules of the store).
+Takes over: ADR-0043 (the last section).
 
 ## Context
 
@@ -131,3 +132,24 @@ uses bundled SQLite through `rusqlite` (ADR-0007), compiled without FTS5 to save
   SQLite with FTS5 for the garden; building garden binaries with their own `LIBSQLITE3_FLAGS`
   and target directory is the way back if that headroom is needed. ADR-0007 is amended.
 - A garden at 10,000 facts opens and answers its first lexical query in tens of milliseconds.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0043: The garden and its retrieval as the crate `ulei-garden`
+
+- Decisions 1 and 2: the garden, its edge and its retrieval are the class-2 crate `crates/garden`;
+  `crates/memory` keeps the archive and the forest. ADR-0002 had put them into one module. They are
+  apart because their life cycles differ: the forest is append-only bulk data read from the
+  runtime, with no reconciliation.
+- Decision 3: `model` is the vocabulary of the crate: the entity kinds, `Domain` with an optional
+  Wikidata QID, `Fact` with the two time axes, `Provenance`, a `TtlKind` whose row of the
+  `TtlTable` gives `expires_at` (decision 3 above), and `Sensitivity` (public, private, secret by
+  vault reference only).
+- A fact is never edited in place: a change closes the old version on the transaction axis, so an
+  `as_of` answer is reproducible.
+- The model has no field for a secret value; a secret is a vault reference. The text of a fact is
+  not searched for secret values (ADR-0156).
+- Outside the crate's first version: clustering of new domains, recommenders built on preferences
+  and visits, background watchers, GPU profiles.
