@@ -51,9 +51,9 @@ use paseka_engine::tools::plugins::{self, PluginHost};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Reactions, Registry, ServiceUnit};
 use paseka_engine::trace::{self, Trace};
-use paseka_engine::wire::c6::TurnOutcome;
+use paseka_engine::wire::c6::{ProviderSignals, TurnOutcome};
 use paseka_engine::wire::c8::Session;
-use paseka_engine::{events, executor, garden, goals, hive, night, window};
+use paseka_engine::{events, executor, garden, goals, hive, night, provider_signals, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
@@ -119,6 +119,17 @@ type Finish = (TurnOutcome, Result<String, (u8, String)>);
 
 /// The gateway's routes as its last answer that could be read listed them; `None` before one.
 type Pins = Mutex<Option<RoutesAnswer>>;
+
+/// A turn [`journaled`] ran and appended to the journal.
+struct Ran {
+    /// How its loop ended.
+    outcome: Outcome,
+    /// The journal session it ran in, when the turn stayed attached and its last step's prompt
+    /// reached the compaction threshold.
+    full: Option<u64>,
+    /// What the model provider did instead of a normal answer.
+    signals: Option<ProviderSignals>,
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -788,7 +799,7 @@ impl Runner for Turns {
             jobs: self.jobs.as_ref(),
             detached: detach.detached(),
         });
-        let (outcome, result, resets_at, tools_ran, full) = match journaled(
+        let (outcome, result, resets_at, tools_ran, (full, signals)) = match journaled(
             &self.config,
             (self.cache, owner),
             (&run, Some(detach)),
@@ -796,16 +807,20 @@ impl Runner for Turns {
             Some(interim),
             &self.pins,
         ) {
-            Ok((ran, full)) => {
+            Ok(Ran {
+                outcome: ran,
+                full,
+                signals,
+            }) => {
                 let resets_at = match &ran.ended {
                     Ended::QuotaExhausted { error, .. } => error.resets_at,
                     _ => None,
                 };
                 let tools_ran = ran.tools_ran();
                 let (outcome, result) = answer(&ran);
-                (outcome, result, resets_at, Some(tools_ran), full)
+                (outcome, result, resets_at, Some(tools_ran), (full, signals))
             }
-            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None, None),
+            Err(failure) => (TurnOutcome::Failed, Err(failure), None, None, (None, None)),
         };
         let reactions = run
             .reactions
@@ -824,6 +839,7 @@ impl Runner for Turns {
             reactions,
             resets_at,
             tools_ran,
+            signals,
             idle_compaction: full.map(|session| IdleCompaction {
                 session,
                 after: compress::idle_compaction_delay(self.cache),
@@ -994,17 +1010,16 @@ fn turn(
     pins: &Pins,
 ) -> Finish {
     match journaled(config, (cache, None), (run, None), interrupt, None, pins) {
-        Ok((outcome, _)) => answer(&outcome),
+        Ok(ran) => answer(&ran.outcome),
         Err(failure) => (TurnOutcome::Failed, Err(failure)),
     }
 }
 
 /// Runs one turn until `interrupt` fires, handing `interim` its interim texts, and appends it to
-/// the journal; its outcome with the journal session it ran in when the turn stayed attached and
-/// its last step's prompt reached the compaction threshold, or an exit code and one stderr line
-/// for a failure before or after the loop. Every request of the turn, its compactions and its
-/// classifier calls carry `cache`; a top-level owner turn's tool calls run under `owner` and its
-/// journal home is seated in `detach`; the route's window comes from `pins`.
+/// the journal; the turn with its provider signals against the routes of `pins`, or an exit code
+/// and one stderr line for a failure before or after the loop. Every request of the turn, its
+/// compactions and its classifier calls carry `cache`; a top-level owner turn's tool calls run
+/// under `owner` and its journal home is seated in `detach`; the route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -1016,7 +1031,7 @@ fn journaled(
     interrupt: &Interrupt,
     interim: Option<&mut dyn FnMut(&str)>,
     pins: &Pins,
-) -> Result<(Outcome, Option<u64>), (u8, String)> {
+) -> Result<Ran, (u8, String)> {
     let fail = |e: &dyn std::fmt::Display| (EXIT_FAILURE, format!("paseka-engine: {e}"));
     let socket = config
         .path(config::QB_SOCKET, env(config::QB_SOCKET.env))
@@ -1203,7 +1218,16 @@ fn journaled(
     let full = window
         .filter(|window| attached && compressor.reached(window.threshold_tokens))
         .map(|_| session.id);
-    Ok((outcome, full))
+    let signals = provider_signals::of(
+        &outcome,
+        route,
+        pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
+    );
+    Ok(Ran {
+        outcome,
+        full,
+        signals,
+    })
 }
 
 /// The compacted live set of journal session `session` under the settings of `config`, when the
