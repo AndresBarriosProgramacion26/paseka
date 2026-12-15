@@ -156,7 +156,8 @@ debt   crates/plugin-finances/src/tools.rs 15
 debt   crates/plugin-finances/tests/tools.rs 126
 debt   crates/plugin-garmin/src/garmin.rs 2
 debt   crates/plugin-garmin/src/tools.rs 30
-debt   crates/plugin-nutrition/src/tools.rs 22
+debt   crates/plugin-nutrition/src/report.rs 9
+debt   crates/plugin-nutrition/src/waiting.rs 13
 debt   crates/stash/src/lib.rs 2
 debt   deploy/bootstrap.sh 7
 debt   docs/dev/architecture/adr/0018-channels-ingress-serde-and-deviations.md 1
