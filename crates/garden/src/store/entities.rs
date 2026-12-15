@@ -307,7 +307,7 @@ impl Store {
 /// [`StoreError::Corrupt`] for malformed JSON, a missing slug or label, or a bad QID.
 pub fn parse_domains(json: &str) -> Result<Vec<Domain>, StoreError> {
     let bad = |what: String| StoreError::Corrupt(format!("domains: {what}"));
-    let v: Value = serde_json::from_str(json).map_err(|e| bad(e.to_string()))?;
+    let v: Value = serde_json::from_slice(json.as_bytes()).map_err(|e| bad(e.to_string()))?;
     let rows = v.as_array().ok_or_else(|| bad("not an array".into()))?;
     rows.iter()
         .enumerate()
@@ -521,7 +521,7 @@ pub(super) fn encode_attrs(a: &Attrs) -> Option<String> {
 }
 
 pub(super) fn decode_attrs(s: &str) -> Option<Attrs> {
-    let v: Value = serde_json::from_str(s).ok()?;
+    let v: Value = serde_json::from_slice(s.as_bytes()).ok()?;
     let str_of = |k: &str| v.get(k)?.as_str().map(str::to_owned);
     match v.get("type")?.as_str()? {
         "place" => {

@@ -612,7 +612,8 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
     };
     let bad = |what: &str| StoreError::Corrupt(format!("merge {id}: {what}"));
     let [from_aliases, into_aliases, repointed, rewritten, copies] = lists;
-    let copies: Vec<(String, String)> = serde_json::from_str(&copies).map_err(|_| bad("copies"))?;
+    let copies: Vec<(String, String)> =
+        serde_json::from_slice(copies.as_bytes()).map_err(|_| bad("copies"))?;
     Ok(Journal {
         record: MergeRecord {
             id,
@@ -624,10 +625,12 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
             undone_at,
         },
         from_name,
-        from_aliases: serde_json::from_str(&from_aliases).map_err(|_| bad("from_aliases"))?,
-        into_aliases: serde_json::from_str(&into_aliases).map_err(|_| bad("into_aliases"))?,
-        repointed: serde_json::from_str(&repointed).map_err(|_| bad("repointed"))?,
-        rewritten: serde_json::from_str(&rewritten).map_err(|_| bad("rewritten"))?,
+        from_aliases: serde_json::from_slice(from_aliases.as_bytes())
+            .map_err(|_| bad("from_aliases"))?,
+        into_aliases: serde_json::from_slice(into_aliases.as_bytes())
+            .map_err(|_| bad("into_aliases"))?,
+        repointed: serde_json::from_slice(repointed.as_bytes()).map_err(|_| bad("repointed"))?,
+        rewritten: serde_json::from_slice(rewritten.as_bytes()).map_err(|_| bad("rewritten"))?,
         copies: copies
             .into_iter()
             .map(|(f, c)| (FactId(f), FactId(c)))

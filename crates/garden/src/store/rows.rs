@@ -180,7 +180,7 @@ pub(super) fn query_seeds(
 fn decode_seed(raw: RawSeed) -> Result<SeedRecord, StoreError> {
     let bad = |what: &str| StoreError::Corrupt(format!("record {}: {what}", raw.seq));
     let candidate: c7::ProposeRequest =
-        serde_json::from_str(&raw.candidate).map_err(|_| bad("candidate"))?;
+        serde_json::from_slice(raw.candidate.as_bytes()).map_err(|_| bad("candidate"))?;
     let sensitivity = match (raw.sens.as_str(), &candidate.secret_ref) {
         ("public", None) => Sensitivity::Public,
         ("private", None) => Sensitivity::Private,
@@ -191,7 +191,10 @@ fn decode_seed(raw: RawSeed) -> Result<SeedRecord, StoreError> {
     };
     let processed = match (raw.processed_at, raw.outcome) {
         (None, None) => None,
-        (Some(at), Some(o)) => Some((at, serde_json::from_str(&o).map_err(|_| bad("outcome"))?)),
+        (Some(at), Some(o)) => Some((
+            at,
+            serde_json::from_slice(o.as_bytes()).map_err(|_| bad("outcome"))?,
+        )),
         _ => return Err(bad("processing")),
     };
     Ok(SeedRecord {

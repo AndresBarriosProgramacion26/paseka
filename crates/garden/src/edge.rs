@@ -923,7 +923,7 @@ impl<'a> Edge<'a> {
                 None => None,
             };
             let candidate = candidate
-                .and_then(|c| serde_json::from_str::<c7::ProposeRequest>(&c).ok())
+                .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
                 .ok_or_else(|| EdgeError::Corrupt(pid.clone()))?;
             let conflicting_fact = match &conflicts_with {
                 Some(f) => self.store.fact(&FactId(f.clone()))?.map(|f| f.text),
@@ -1011,7 +1011,7 @@ impl<'a> Edge<'a> {
             .optional()?
             .ok_or_else(not_open)?;
         let queued = queued
-            .and_then(|c| serde_json::from_str::<c7::ProposeRequest>(&c).ok())
+            .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
             .ok_or_else(corrupt)?;
         let named = match named {
             Some(ids) => self.named(&ids, proposal_id)?,
@@ -1239,7 +1239,8 @@ impl<'a> Edge<'a> {
     /// one as its survivor, each once.
     fn named(&self, ids_json: &str, proposal_id: &str) -> Result<Vec<Entity>, EdgeError> {
         let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
-        let ids: Vec<String> = serde_json::from_str(ids_json).map_err(|_| corrupt())?;
+        let ids: Vec<String> =
+            serde_json::from_slice(ids_json.as_bytes()).map_err(|_| corrupt())?;
         let mut out: Vec<Entity> = Vec::with_capacity(ids.len());
         for id in ids {
             let e = self.store.survivor(&EntityId(id))?.ok_or_else(corrupt)?;
