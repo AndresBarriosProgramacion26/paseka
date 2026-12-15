@@ -339,6 +339,7 @@ fn ending(outcome: TurnOutcome) -> Ending {
         reactions: Vec::new(),
         resets_at: None,
         tools_ran: None,
+        signals: None,
         idle_compaction: None,
     }
 }

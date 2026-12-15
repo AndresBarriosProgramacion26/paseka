@@ -5,6 +5,18 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.24.0
+- `TurnReport` and the `end` `TurnEvent` gain the optional `signals`, a `ProviderSignals`
+  (additive, ADR-0031 section 3): what the model provider did instead of a normal answer, as data
+  for the channel to render. `refusal` (`Refusal`, an optional vendor `category`) when the turn's
+  last step stopped with reason `refusal`, its `outcome` unchanged; `model_switch` (`ModelSwitch`:
+  `requested`, the model the gateway lists for the route alias, and `answered`, the model that
+  answered the last step) when the two differ after removing a trailing `-YYYYMMDD` from either;
+  a route without a listed model never has one. A turn without a signal has no `signals` and
+  serializes as before. Fixtures `TurnReport.refusal`, `TurnEvent.end_model_switch`,
+  `ProviderSignals.refusal_and_switch`, `ProviderSignals.empty`, `ProviderSignals.extra_reason`,
+  `ModelSwitch.without_answered` and `Refusal.empty_category`.
+
 ## C4G 1.4.0
 - Vendored again byte for byte at the release pin pasekahq/quota-balancer@c6ba377 (qb 0.4.1)
   with qb's version (ADR-0038). Additive: `ErrorClass` adds `no_login_for_tag` (503, not

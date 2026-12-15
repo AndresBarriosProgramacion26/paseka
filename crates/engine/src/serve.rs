@@ -50,10 +50,10 @@ use paseka_contracts::generated::c6::{
     DetachedTurn as DetachedStatus, DetachedTurnRequest, DetachedTurnState, DraftBugReport,
     DraftBugReportRequest, Empty, Error as WireError, ErrorCode, IdleStatus, InboxTurns,
     InboxTurnsRequest, InjectRequest, InjectResponse, InterruptRequest, InterruptResponse,
-    JobResults, JobResultsRequest, JobsDone, RawMessage, RawSessionsPage, RawSessionsQuery,
-    RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest, SteerTurnRequest,
-    SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage,
-    TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
+    JobResults, JobResultsRequest, JobsDone, ProviderSignals, RawMessage, RawSessionsPage,
+    RawSessionsQuery, RawSkipped, RouteSet, SessionStatus, SetRouteRequest, StatusRequest,
+    SteerTurnRequest, SubmitTurnRequest, SubmitTurnResponse, TurnEvent, TurnEventType,
+    TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use regex_lite::{Captures, Regex};
@@ -660,6 +660,8 @@ pub struct Ending {
     pub resets_at: Option<u64>,
     /// Whether the turn ran a tool call; none when the runner does not know.
     pub tools_ran: Option<bool>,
+    /// What the model provider did instead of a normal answer; none without a signal.
+    pub signals: Option<ProviderSignals>,
     /// The compaction its lane runs once idle; none when the live set is under the threshold.
     pub idle_compaction: Option<IdleCompaction>,
 }
@@ -1255,7 +1257,7 @@ impl Running {
     /// The reaction, the answer and the line pass [`user_facing`].
     fn end(self, ending: Ending, ended: f64) -> Kept {
         let report = ended_report(self.turn, &ending, ended);
-        let line = report.line.clone();
+        let (line, signals) = (report.line.clone(), report.signals.clone());
         let mut events = self.events;
         let next = |events: &Vec<TurnEvent>| events.len() as u64 + 1;
         for reaction in ending.reactions {
@@ -1274,6 +1276,7 @@ impl Running {
         events.push(TurnEvent {
             outcome: Some(ending.outcome),
             line,
+            signals,
             ..event(next(&events), TurnEventType::End)
         });
         Kept {
@@ -3051,6 +3054,7 @@ fn run(
             line: None,
             answer: None,
             resets_at: None,
+            signals: None,
             ..ending
         },
     }
@@ -3288,6 +3292,7 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
         reactions: Vec::new(),
         resets_at: None,
         tools_ran: None,
+        signals: None,
         idle_compaction: None,
     }
 }
@@ -3495,6 +3500,7 @@ fn event(seq: u64, r#type: TurnEventType) -> TurnEvent {
         message_id: None,
         outcome: None,
         line: None,
+        signals: None,
         card: None,
     }
 }
@@ -3523,6 +3529,7 @@ fn ended_report(turn: TurnId, ending: &Ending, ended: f64) -> TurnReport {
         outcome: Some(ending.outcome),
         ended: Some(ended),
         line: ending.line.as_deref().map(user_facing),
+        signals: ending.signals.clone(),
         resets_at: ending.resets_at,
         tools_ran: ending.tools_ran,
         delivery: None,
@@ -3536,6 +3543,7 @@ fn bare_report(turn: TurnId, state: TurnState) -> TurnReport {
         outcome: None,
         ended: None,
         line: None,
+        signals: None,
         resets_at: None,
         tools_ran: None,
         delivery: None,

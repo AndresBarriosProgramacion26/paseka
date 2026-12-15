@@ -220,5 +220,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`serve::DRAINING`) and the text v0.1.0-alpha.9's channel matches, not yet the C6 code
   `stopping`, which an alpha.9 client does not parse (ADR-0170, amendment of 2026-12-06). The
   units' `KillMode=mixed` and `TimeoutStopSec=` cover the drain. Tests: `tests/drain.rs`.
+- The provider signals (`src/provider_signals.rs`, C6 `ProviderSignals`, ADR-0031 section 3) are
+  an owner-designed addition, not a port: `serve` puts on a turn's `TurnReport` and `end` event a
+  `refusal` when its last step stopped with reason `refusal`, and a `model_switch` when the model
+  of its last step's `route` event differs from the one the gateway lists for its route alias
+  (`window::pinned_model`), both taken without a trailing `-YYYYMMDD`. The engine writes no owner
+  text for them. Tests: `tests/serve.rs`.
 - Talk to other modules only through `paseka-contracts` and the wire.
 - Check: `python3 -m ci.broad_check` from the repository root.

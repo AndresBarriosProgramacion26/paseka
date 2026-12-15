@@ -24,6 +24,7 @@ pub mod night;
 pub mod owner_turn;
 pub mod policy;
 pub mod prompt;
+pub mod provider_signals;
 pub mod serve;
 pub mod skills;
 mod sort;

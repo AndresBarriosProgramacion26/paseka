@@ -18,25 +18,27 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use c6_wire::{
-    OWNER, command, config, connect, ended, events_request, exchange, exchange_refused, hold_inbox,
-    inject, interrupt, is_idle, open_inbox, parse, prompt, read_inbox, read_page, report,
-    report_delivery, request, set_route, setup, start, start_with, status, submit, turn_events,
-    until_ended,
+    OWNER, command, config, connect, ended, events_request, events_until_over, exchange,
+    exchange_refused, hold_inbox, inject, interrupt, is_idle, open_inbox, parse, prompt,
+    read_inbox, read_page, report, report_delivery, request, set_route, setup, start, start_with,
+    status, submit, turn_events, until_ended,
 };
 use fake_gateway::{
-    Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event,
-    gateway_error, pid_file, route, routes, stop, text, text_step, thinking, tool_step, turns,
-    untagged, usage,
+    Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, empty,
+    error_event, gateway_error, pid_file, route, route_info, routes, stop, text, text_step,
+    thinking, tool_step, turns, untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
 use paseka_contracts::generated::c4g::{
-    ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    ErrorClass, EventType, Role, RouteInfo, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    StreamEvent,
 };
 use paseka_contracts::generated::c6::{
     Ack, Delivery, DetachedTurn, DetachedTurnState, Error as WireError, ErrorCode, IdleStatus,
-    InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus, SubmitTurnResponse,
-    TurnEventType, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
+    InboxTurns, InjectResponse, InterruptResponse, ModelSwitch, ProviderSignals, Refusal, RouteSet,
+    SessionStatus, SubmitTurnResponse, TurnEvent, TurnEventType, TurnEventsPage, TurnOutcome,
+    TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
 use paseka_engine::agent::text_message;
@@ -651,6 +653,7 @@ fn turn_ids_never_repeat_across_a_restart_and_last_turn_comes_from_the_journal()
             line: None,
             resets_at: None,
             tools_ran: None,
+            signals: None,
             delivery: None,
         })
     );
@@ -856,6 +859,7 @@ impl Runner for Instantly {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -1168,6 +1172,7 @@ fn unknown(turn: &str) -> TurnReport {
         line: None,
         resets_at: None,
         tools_ran: None,
+        signals: None,
         delivery: None,
     }
 }
@@ -1869,6 +1874,7 @@ impl Runner for Lingering {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -1954,6 +1960,7 @@ impl Runner for Panicking {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2047,6 +2054,7 @@ impl Runner for Deciding {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2127,6 +2135,7 @@ impl Runner for Narrating {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2586,6 +2595,7 @@ impl Runner for Sized {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2662,6 +2672,7 @@ impl Runner for Reacting {
             }],
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2739,6 +2750,7 @@ impl Runner for Carded {
             }],
             resets_at: None,
             tools_ran: Some(false),
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2842,6 +2854,7 @@ impl Runner for Late {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: Some(false),
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2926,6 +2939,7 @@ impl Runner for Spent {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -2972,6 +2986,7 @@ impl Runner for Racing {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: Some(false),
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -3115,6 +3130,7 @@ impl Runner for Leaking {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -3193,6 +3209,7 @@ impl Runner for Chatty {
             reactions: Vec::new(),
             resets_at: None,
             tools_ran: None,
+            signals: None,
             idle_compaction: None,
         }
     }
@@ -3434,4 +3451,101 @@ fn the_start_names_the_window_of_every_route_and_those_without_one() {
             ),
         "{line}"
     );
+}
+
+/// The gateway's routes: `main` pinned to `model`, or a ladder route without one.
+fn main_pinned(model: Option<&str>) -> RoutesAnswer {
+    RoutesAnswer {
+        routes: vec![RouteStatus {
+            alias: "main".into(),
+            state: RouteState::Ready,
+            vendor: model.map(|_| "vendor-a".into()),
+            model: model.map(Into::into),
+            resets_at: None,
+        }],
+    }
+}
+
+/// The report and the last event of one turn on route `main`, the gateway listing `listed` and
+/// answering `step`.
+fn turn_on_main(listed: RoutesAnswer, step: Answer) -> (TurnReport, TurnEvent) {
+    let fake = FakeGateway::with_routes(vec![step], listed);
+    let dir = Scratch::new();
+    let engine = start(&dir.0, &config(&dir.0, fake.socket(), &dir.path("c6.sock")));
+    let s = &engine.socket;
+    let turn = prompt(s, "chat", "hi");
+    let mut events = events_until_over(s, "chat", &turn);
+    let report = ended(s, "chat", &turn);
+    let end = events.pop().unwrap();
+    assert_eq!(end.r#type, TurnEventType::End);
+    assert_eq!(end.outcome, report.outcome);
+    assert_eq!(routes(&fake), ["main"]);
+    (report, end)
+}
+
+#[test]
+fn a_refusal_stop_reports_the_refusal_and_ends_completed() {
+    let refused = Answer::Events(vec![
+        route(),
+        text("I cannot help with that."),
+        usage(3),
+        stop(StopReason::Refusal),
+    ]);
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), refused);
+
+    let refusal = Some(ProviderSignals {
+        refusal: Some(Refusal { category: None }),
+        model_switch: None,
+    });
+    assert_eq!(report.outcome, Some(TurnOutcome::Completed));
+    assert_eq!((report.signals, end.signals), (refusal.clone(), refusal));
+}
+
+#[test]
+fn an_answer_of_another_model_than_the_pinned_one_reports_a_model_switch() {
+    let (report, end) = turn_on_main(main_pinned(Some("model-b")), text_step("Hi."));
+
+    let switch = Some(ProviderSignals {
+        refusal: None,
+        model_switch: Some(ModelSwitch {
+            requested: "model-b".into(),
+            answered: "model-a".into(),
+        }),
+    });
+    assert_eq!(report.outcome, Some(TurnOutcome::Completed));
+    assert_eq!((report.signals, end.signals), (switch.clone(), switch));
+}
+
+#[test]
+fn a_dated_snapshot_of_the_pinned_model_is_no_model_switch() {
+    let snapshot = Answer::Events(vec![
+        StreamEvent {
+            route: Some(RouteInfo {
+                model: "model-a-20260115".into(),
+                ..route_info()
+            }),
+            ..empty(EventType::Route)
+        },
+        text("Hi."),
+        usage(3),
+        stop(StopReason::End),
+    ]);
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), snapshot);
+
+    assert_eq!((report.signals, end.signals), (None, None));
+}
+
+#[test]
+fn a_ladder_route_never_reports_a_model_switch() {
+    let (report, end) = turn_on_main(main_pinned(None), text_step("Hi."));
+
+    assert_eq!((report.signals, end.signals), (None, None));
+}
+
+#[test]
+fn a_turn_the_pinned_model_answers_has_no_signals() {
+    let (report, end) = turn_on_main(main_pinned(Some("model-a")), text_step("Hi."));
+
+    assert_eq!(report.outcome, Some(TurnOutcome::Completed));
+    assert_eq!((report.signals, end.signals), (None, None));
 }
