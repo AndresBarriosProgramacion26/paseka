@@ -20,8 +20,8 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    Engine, OWNER, command, config, ended, inject, interrupt, open_inbox, report, start, submit,
-    turn_events, until_over,
+    Engine, OWNER, command, config, converse, ended, inject, interrupt, open_inbox, report, start,
+    submit, turn_events, until_over,
 };
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, error_event, gateway_error, last_user_texts, request,
@@ -30,10 +30,10 @@ use fake_gateway::{
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{
-    BlockType, ErrorClass, Role, RouteState, RouteStatus, RoutesAnswer, StopReason,
+    BlockType, ErrorClass, RouteState, RouteStatus, RoutesAnswer, StopReason,
 };
 use paseka_contracts::generated::c6::{TurnOutcome, TurnState};
-use paseka_engine::agent::{Ended, Outcome, steer, text_message};
+use paseka_engine::agent::steer;
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, RERUN_PROMPT, lost};
 use serde_json::{Value, json};
@@ -211,23 +211,6 @@ fn texts(journal: &Journal, session: u64) -> Vec<(u64, String, String)> {
 
 fn said(turn: u64, role: &str, text: &str) -> (u64, String, String) {
     (turn, role.to_owned(), text.to_owned())
-}
-
-/// Appends to [`SESSION`] one turn per pair of `(question, answer)`.
-fn converse(journal: &mut Journal, pairs: &[(&str, &str)]) {
-    let session = journal.session(SESSION).unwrap().id;
-    for (question, answer) in pairs {
-        let turn = journal.next_turn(session).unwrap();
-        let outcome = Outcome {
-            messages: vec![text_message(Role::Assistant, answer)],
-            steps: Vec::new(),
-            ended: Ended::Stopped(StopReason::End),
-            compacted: None,
-        };
-        journal
-            .append(turn, &[text_message(Role::User, question)], &outcome, 1_000)
-            .unwrap();
-    }
 }
 
 /// The content and error flag of the result of call `id` in the `n`th turn request of `fake`.
@@ -453,7 +436,7 @@ fn a_detached_turn_compacts_only_its_background_session_and_neither_session_goes
             text_step("The long answer."),
         ],
         "",
-        |journal| converse(journal, &pairs),
+        |journal| converse(journal, SESSION, &pairs),
     );
     let s = &engine.socket;
     let stored = journal(&dir).records(1).unwrap();
@@ -706,6 +689,7 @@ fn the_marks_of_a_detached_turn_and_of_the_next_owner_turn_keep_their_own_proven
     let dir = Scratch::new();
     converse(
         &mut Journal::open(&dir.path("journal.sqlite3")).unwrap(),
+        SESSION,
         &[("Seedlings by the fence.", "Fine.")],
     );
     let path = settings(&dir, &fake, Some(&hive), &after());

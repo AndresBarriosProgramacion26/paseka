@@ -21,7 +21,10 @@
 //! server ([`Stopper::drain`], ADR-0170): no turn starts any more, the running turns go on to
 //! their end within a bound and the attached ones still running then are interrupted, a queued
 //! turn is handed back unstarted, and the outcome of each ended turn and the hand-back of each
-//! queued one are waited for until its reader took them.
+//! queued one are waited for until its reader took them. A session whose attached turn left its
+//! live set at the compaction threshold is compacted by its lane once it stayed idle until shortly
+//! before the prompt cache of its last request ends; a turn that starts meanwhile abandons that
+//! compaction unwritten and never waits for it (ADR-0025 section 4).
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -493,6 +496,20 @@ pub trait Runner: Send + Sync {
             "this runtime keeps no core prompts".to_owned(),
         ))
     }
+
+    /// The compacted live set of journal session `_session`, whose lane is idle, for the server
+    /// to store; its summary turn stops at `_interrupt`. None when nothing is due or the
+    /// interrupt fired. A runner without a journal compacts nothing.
+    ///
+    /// # Errors
+    /// Why the compaction failed.
+    fn compact_idle(
+        &self,
+        _session: u64,
+        _interrupt: &Interrupt,
+    ) -> Result<Option<Vec<Message>>, String> {
+        Ok(None)
+    }
 }
 
 /// One call on the core's prompts (ADR-0138).
@@ -598,6 +615,17 @@ pub struct Ending {
     pub resets_at: Option<u64>,
     /// Whether the turn ran a tool call; none when the runner does not know.
     pub tools_ran: Option<bool>,
+    /// The compaction its lane runs once idle; none when the live set is under the threshold.
+    pub idle_compaction: Option<IdleCompaction>,
+}
+
+/// The compaction a lane runs while idle after a turn (ADR-0025 section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdleCompaction {
+    /// The journal session whose live set reached the compaction threshold.
+    pub session: u64,
+    /// How long after the turn's end the compaction starts.
+    pub after: Duration,
 }
 
 /// Why the socket could not be bound.
@@ -1359,9 +1387,19 @@ struct Lane {
     ended: VecDeque<Kept>,
     /// The queued turns a drain handed back.
     handed: Vec<HandedBack>,
+    /// The turn after which the idle lane's compaction waits or runs, and the interrupt that
+    /// abandons it.
+    idle: Option<(TurnId, Interrupt)>,
 }
 
 impl Lane {
+    /// Abandons the idle compaction, if any: it stops and writes nothing.
+    fn abandon_idle(&mut self) {
+        if let Some((_, idle)) = self.idle.take() {
+            idle.interrupt();
+        }
+    }
+
     /// Hands back every queued turn unstarted, as a draining server does once the session's
     /// running turn ended or was detached; none of them ever runs (ADR-0170, amendment of
     /// 2026-12-06). One stderr line per turn.
@@ -2603,12 +2641,12 @@ pub struct Stopper(Arc<Shared>);
 
 impl Stopper {
     /// Drains the server as `drain` says and returns once the process may exit, one stderr line
-    /// at its start and one at the bound. From the call on no turn starts: `submit_turn`,
-    /// `rerun_detached` and `answer_detached` answer [`STOPPING`], `inject` is refused as by a
-    /// busy owner session and `is_idle` answers busy, so the inbox keeps its event for the next
-    /// start, and the queued turns of a session are handed back unstarted once its running turn
-    /// ends or is detached: `turn_events` of each answers [`HANDED_BACK`], and its caller
-    /// submits it again after the start. The running turns, attached and detached, go on to
+    /// at its start and one at the bound. From the call on no turn starts and no idle compaction
+    /// is stored: `submit_turn`, `rerun_detached` and `answer_detached` answer [`STOPPING`],
+    /// `inject` is refused as by a busy owner session and `is_idle` answers busy, so the inbox
+    /// keeps its event for the next start, and the queued turns of a session are handed back
+    /// unstarted once its running turn ends or is detached: `turn_events` of each answers
+    /// [`HANDED_BACK`], and its caller submits it again after the start. The running turns, attached and detached, go on to
     /// their end until `drain.bound`; then the attached ones are interrupted and have
     /// `drain.unwind` to be journaled, and the detached ones are left to the next start, which
     /// ends them `lost`. Each turn that ended less than `drain.handoff` ago is waited for until
@@ -2621,6 +2659,9 @@ impl Stopper {
         let bound = Instant::now() + drain.bound;
         let mut lanes = lock(&shared.lanes);
         lanes.draining = true;
+        for lane in lanes.sessions.values_mut() {
+            lane.abandon_idle();
+        }
         let (attached, detached) = lanes.running();
         let queued: usize = lanes.sessions.values().map(|lane| lane.queue.len()).sum();
         eprintln!(
@@ -2708,6 +2749,7 @@ fn start(
         .sessions
         .entry(input.request.session.clone())
         .or_default();
+    lane.abandon_idle();
     let since = now();
     let background = background(&lanes.detached, &input, since);
     let running = Running::new(id.clone(), since, event, background);
@@ -2763,7 +2805,8 @@ fn drive(
             return;
         }
         let draining = lanes.draining;
-        let lane = lanes.sessions.entry(session).or_default();
+        let lane = lanes.sessions.entry(session.clone()).or_default();
+        let due = ending.idle_compaction;
         if let Some(running) = lane.running.take() {
             lane.keep(running.end(ending, ended));
         }
@@ -2782,11 +2825,66 @@ fn drive(
             detach = Arc::clone(&running.detach);
             lane.running = Some(running);
         }
+        let idle = due.filter(|_| next.is_none() && !draining).map(|due| {
+            let abandon = Interrupt::new();
+            lane.idle = Some((id.clone(), abandon.clone()));
+            (due, abandon)
+        });
         shared.appended.notify_all();
         let Some(next) = next else {
+            drop(guard);
+            if let Some((due, abandon)) = idle {
+                compact_idle(shared, (&session, &id), due, &abandon);
+            }
             return;
         };
         (id, input) = next;
+    }
+}
+
+/// Compacts journal session `due.session` of lane `session` once the lane has stayed idle for
+/// `due.after` since turn `after` ended (ADR-0025 section 4). `abandon`, which a turn's start and a
+/// drain fire, stops the wait and the summary turn; the compacted live set is stored under the
+/// lanes lock only while the lane still holds this compaction, so a turn that starts meanwhile
+/// runs on the history as it was and never waits for the summary. One stderr line when the set
+/// is stored, the compaction failed, or it was abandoned after its wait.
+fn compact_idle(
+    shared: &Shared,
+    (session, after): (&str, &TurnId),
+    due: IdleCompaction,
+    abandon: &Interrupt,
+) {
+    if !abandon.sleep(due.after) {
+        return;
+    }
+    let compacted = shared.runner.compact_idle(due.session, abandon);
+    let mut lanes = lock(&shared.lanes);
+    let held = lanes
+        .sessions
+        .get_mut(session)
+        .and_then(|lane| lane.idle.take_if(|(turn, _)| *turn == *after))
+        .is_some();
+    let prefix = format!("paseka-engine: idle compaction of session {session}");
+    let messages = match compacted {
+        _ if !held => {
+            eprintln!("{prefix} abandoned: a turn started or the engine stops");
+            return;
+        }
+        Ok(Some(messages)) => messages,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("{prefix} failed: {}", e.replace('\n', " "));
+            return;
+        }
+    };
+    let stored = shared.writer.write(
+        format_args!("idle compaction session={}", due.session),
+        |journal| journal.compact(due.session, &messages, unix_now()),
+    );
+    drop(lanes);
+    match stored {
+        Ok(()) => eprintln!("{prefix} stored: {} live messages", messages.len()),
+        Err(e) => eprintln!("{prefix} failed: {e}"),
     }
 }
 
@@ -3057,6 +3155,7 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
         reactions: Vec::new(),
         resets_at: None,
         tools_ran: None,
+        idle_compaction: None,
     }
 }
 

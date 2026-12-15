@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use paseka_contracts::generated::c4g::{Role, StopReason};
 use paseka_contracts::generated::c6::{
     Ack, IdleStatus, InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus,
-    SubmitTurnResponse, TurnEventsPage, TurnReport, TurnState,
+    SubmitTurnResponse, TurnEvent, TurnEventsPage, TurnReport, TurnState,
 };
+use paseka_engine::agent::{Ended, Outcome, text_message};
+use paseka_engine::journal::Journal;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
@@ -151,6 +154,23 @@ pub(crate) fn start_with(dir: &Path, config: &Path, vars: &[(&str, &str)]) -> En
         .trim_end()
         .into();
     Engine { child, socket }
+}
+
+/// Appends to the session of `key` one turn per pair of `(question, answer)`, without steps.
+pub(crate) fn converse(journal: &mut Journal, key: &str, pairs: &[(&str, &str)]) {
+    let session = journal.session(key).unwrap().id;
+    for (question, answer) in pairs {
+        let turn = journal.next_turn(session).unwrap();
+        let outcome = Outcome {
+            messages: vec![text_message(Role::Assistant, answer)],
+            steps: Vec::new(),
+            ended: Ended::Stopped(StopReason::End),
+            compacted: None,
+        };
+        journal
+            .append(turn, &[text_message(Role::User, question)], &outcome, 1_000)
+            .unwrap();
+    }
 }
 
 /// A gateway with `script` and a started engine in a fresh directory.
@@ -350,6 +370,22 @@ pub(crate) fn until_over(socket: &Path, session: &str, turn: &str) -> TurnState 
             return page.state;
         }
         after += page.events.len() as u64;
+    }
+}
+
+/// Every event of `turn` of `session` once it is over, read on `turn_events` as
+/// [`until_over`] reads them.
+pub(crate) fn events_until_over(socket: &Path, session: &str, turn: &str) -> Vec<TurnEvent> {
+    let mut events = Vec::new();
+    loop {
+        let page = turn_events(socket, session, turn, events.len() as u64);
+        events.extend(page.events);
+        if matches!(
+            page.state,
+            TurnState::Ended | TurnState::Dropped | TurnState::Unknown
+        ) {
+            return events;
+        }
     }
 }
 

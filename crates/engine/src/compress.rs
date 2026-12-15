@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -70,6 +71,13 @@ pub const TIMEOUT_COOLDOWN_LADDER: [i64; 3] = [60, 300, 900];
 pub const SHORT_COOLDOWN_SECONDS: i64 = 30;
 /// Seconds without a summary turn after any other failure.
 pub const TRANSIENT_COOLDOWN_SECONDS: i64 = 60;
+/// How long qb keeps the prompt cache of a request of cache mode `auto`.
+pub const CACHE_TTL_AUTO: Duration = Duration::from_secs(300);
+/// How long qb keeps the prompt cache of a request of cache mode `auto_1h`.
+pub const CACHE_TTL_AUTO_1H: Duration = Duration::from_secs(3600);
+/// How long before the prompt-cache TTL of an idle session's last request its compaction
+/// starts: longer than the summary turn of a long session takes.
+pub const IDLE_COMPACTION_MARGIN: Duration = Duration::from_secs(90);
 
 /// Lowest threshold in tokens, unless it would not fit the window.
 const MINIMUM_CONTEXT_LENGTH: u64 = 64_000;
@@ -279,6 +287,24 @@ impl Window {
             threshold_tokens,
         }
     }
+
+    /// Prompt tokens from which a turn that waits for its answer compacts between its steps:
+    /// halfway from the threshold to the context length.
+    pub fn emergency_tokens(&self) -> u64 {
+        self.threshold_tokens + self.context_length.saturating_sub(self.threshold_tokens) / 2
+    }
+}
+
+/// How long a session whose live set reached the threshold stays idle before its compaction
+/// starts, for requests of prompt cache mode `cache`: [`IDLE_COMPACTION_MARGIN`] before the
+/// cache's TTL ends, at once without a cache.
+pub fn idle_compaction_delay(cache: Option<CacheMode>) -> Duration {
+    let ttl = match cache {
+        Some(CacheMode::Auto) => CACHE_TTL_AUTO,
+        Some(CacheMode::Auto1h) => CACHE_TTL_AUTO_1H,
+        None => Duration::ZERO,
+    };
+    ttl.saturating_sub(IDLE_COMPACTION_MARGIN)
 }
 
 /// The ids of the current session's live journal messages that the turn's request no longer
@@ -362,9 +388,22 @@ pub struct Compaction<'a> {
     pub window: Option<Window>,
     /// The unix time now.
     pub clock: &'a dyn Fn() -> i64,
+    /// Set once the turn writes a detached turn's background session; `None` for a turn that
+    /// never detaches.
+    pub detached: Option<&'a AtomicBool>,
 }
 
 impl Compaction<'_> {
+    /// Prompt tokens of `window` from which the turn compacts between its steps: the threshold
+    /// once it writes a detached turn's background session, else [`Window::emergency_tokens`].
+    pub fn between_steps(&self, window: Window) -> u64 {
+        if self.detached.is_some_and(|d| d.load(Ordering::SeqCst)) {
+            window.threshold_tokens
+        } else {
+            window.emergency_tokens()
+        }
+    }
+
     /// The window an overflow compaction sizes its budgets by, for requests reserving
     /// `max_tokens`.
     pub(crate) fn overflow_window(&self, max_tokens: u64) -> Window {
@@ -654,11 +693,17 @@ impl Compressor {
         after_compaction
     }
 
-    /// Whether the prompt of `request` reached `window`'s threshold at unix time `now` and no
+    /// Whether the prompt of `request` reached `limit` tokens at unix time `now` and no
     /// cooldown or anti-thrash guard holds compaction back. The prompt size is the last
     /// reading; without one a rough count of `request`, and none right after a compaction.
-    pub fn should_compress(&mut self, request: &TurnRequest, window: Window, now: i64) -> bool {
-        self.prompt_tokens(request) >= window.threshold_tokens && !self.blocked(now)
+    pub fn should_compress(&mut self, request: &TurnRequest, limit: u64, now: i64) -> bool {
+        self.prompt_tokens(request) >= limit && !self.blocked(now)
+    }
+
+    /// Whether the last prompt size a step reported is `limit` tokens or more; false without
+    /// a reading.
+    pub fn reached(&self, limit: u64) -> bool {
+        matches!(self.state.reading, Reading::Tokens(tokens) if tokens > 0 && tokens >= limit)
     }
 
     /// The prompt size the triggers read for `request`: the last reading; without one a rough

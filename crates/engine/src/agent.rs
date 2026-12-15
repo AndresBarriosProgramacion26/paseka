@@ -541,10 +541,10 @@ impl Agent<'_> {
     /// prefill or retried; a `tool_use` reply without a call is nudged up to 3 times in a row;
     /// any other step ends the loop with its stop reason unless `end` or `tool_use` and a policy
     /// continues. After `max_steps` steps one more request without tools asks for a summary.
-    /// With a compaction, a step whose prompt reached the threshold is preceded by one, and a
-    /// step answered `context_too_long` is compacted and retried; [`MAX_COMPRESSION_ATTEMPTS`]
-    /// bounds both until a step's usage proves a compaction brought the prompt under the
-    /// threshold.
+    /// With a compaction, a step whose prompt reached [`Compaction::between_steps`] is preceded
+    /// by one, and a step answered `context_too_long` is compacted and retried;
+    /// [`MAX_COMPRESSION_ATTEMPTS`] bounds both until a step's usage proves a compaction brought
+    /// the prompt under that limit.
     pub fn run(
         &mut self,
         history: &[Message],
@@ -728,17 +728,17 @@ impl Agent<'_> {
         delivered.push(key);
     }
 
-    /// Takes a step's usage; the first prompt size after a compaction that is under the
-    /// threshold of the window in use proves the compaction worked and gives the turn its
-    /// compactions back. A rough estimate never does.
+    /// Takes a step's usage; the first prompt size after a compaction that is under the limit
+    /// of [`Compaction::between_steps`] in the window in use proves the compaction worked and
+    /// gives the turn its compactions back. A rough estimate never does.
     fn observe(&mut self, usage: &Usage, compactions: &mut usize) {
         let max_tokens = self.template.max_tokens;
         let Some(compaction) = &mut self.compaction else {
             return;
         };
-        let threshold = compaction.overflow_window(max_tokens).threshold_tokens;
+        let limit = compaction.between_steps(compaction.overflow_window(max_tokens));
         let after = compaction.compressor.observe(usage, compaction.window);
-        if after.is_some_and(|tokens| tokens > 0 && tokens < threshold) {
+        if after.is_some_and(|tokens| tokens > 0 && tokens < limit) {
             *compactions = 0;
         }
     }
@@ -756,9 +756,9 @@ impl Agent<'_> {
         Ok(compacted)
     }
 
-    /// Compacts the turn when the next step's prompt reached the threshold of a known window
-    /// and the turn has compactions left; whether it did, or how the turn ends. Otherwise, with
-    /// or without a window, a step after tool calls may prune old tool results
+    /// Compacts the turn when the next step's prompt reached [`Compaction::between_steps`] of a
+    /// known window and the turn has compactions left; whether it did, or how the turn ends.
+    /// Otherwise, with or without a window, a step after tool calls may prune old tool results
     /// ([`Agent::prune`]).
     fn compact_if_due(
         &mut self,
@@ -772,10 +772,11 @@ impl Agent<'_> {
         };
         let now = (compaction.clock)();
         let due = compaction.window.is_some_and(|window| {
+            let limit = compaction.between_steps(window);
             *compactions < MAX_COMPRESSION_ATTEMPTS
                 && compaction
                     .compressor
-                    .should_compress(&live.sent(), window, now)
+                    .should_compress(&live.sent(), limit, now)
         });
         if !due {
             self.prune(live);

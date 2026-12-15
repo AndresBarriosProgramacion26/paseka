@@ -377,6 +377,7 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
             compressor: &mut compressor,
             window: None,
             clock: &clock,
+            detached: None,
         }),
         context: None,
         images: &[],
