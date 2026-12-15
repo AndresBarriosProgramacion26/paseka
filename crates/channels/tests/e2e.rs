@@ -166,16 +166,17 @@ fn a_photo_is_saved_privately_and_reaches_the_model_as_an_image() {
     assert_eq!(mode & 0o777, 0o600);
     // The engine labels the pointer in its requests only (ADR-0184): attached on the photo's
     // own turn, to open with view_image on the next.
+    let caption = "что тут?";
     let text = with_id(
         &format!(
-            "что тут?\n\n[Image img1: attached below; saved at {}]",
+            "{caption}\n\n[Image img1: attached below; saved at {}]",
             path.display()
         ),
         5,
     );
     let earlier = with_id(
         &format!(
-            "что тут?\n\n[Image img1: sent by the owner earlier; not shown here, \
+            "{caption}\n\n[Image img1: sent by the owner earlier; not shown here, \
              view_image(\"img1\") shows it; saved at {}]",
             path.display()
         ),
