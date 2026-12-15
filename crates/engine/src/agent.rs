@@ -480,9 +480,8 @@ impl Live {
         self.request.messages[self.history..]
             .iter()
             .zip(&self.kinds)
-            .filter_map(|(message, kind)| {
-                (*kind == Kind::Kept).then(|| images::without_images(message.clone()))
-            })
+            .filter(|(_, kind)| **kind == Kind::Kept)
+            .map(|(message, _)| images::without_images(message.clone()))
     }
 
     /// The conversation as stored: the history without its image labels and with the input as
@@ -535,9 +534,8 @@ impl Live {
         messages.extend(
             turn.into_iter()
                 .zip(self.kinds)
-                .filter_map(|(message, kind)| {
-                    (kind == Kind::Kept).then(|| images::without_images(message))
-                }),
+                .filter(|(_, kind)| *kind == Kind::Kept)
+                .map(|(message, _)| images::without_images(message)),
         );
         let live = self.request.messages;
         Outcome {
