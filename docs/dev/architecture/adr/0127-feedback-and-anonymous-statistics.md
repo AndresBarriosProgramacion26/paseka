@@ -687,7 +687,7 @@ The whole record is in `archive/`; what holds of it:
   the reference.
 - Decision 8: for a bug report `export` also prints a link that opens a new public issue filled
   from the approved bytes, at most 6,000 characters long; picked messages travel only in the file.
-  The preview says the issue will be public.
+  Since ADR-0137 it does so with `feedback.issue_link` or without an endpoint.
 - Decision 9: `feedback.share` is `ask` or `off`; `auto` is reserved and refused. The install id
   rotates every 90 days and on `forget --all`.
 - Decision 10: the static binary is at most 2 MiB, not the 1.5 MiB of section 12: most of it is the

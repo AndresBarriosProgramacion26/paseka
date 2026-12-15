@@ -230,6 +230,8 @@ The sections named below are those of the retired record, so an old reference st
 - Decision 2: the weight of a row in the tail walks is its content as the request escapes it, plus
   each `tool_use` and each `thinking` block as sent. A thinking block's JSON is its signature,
   about 0.4 tokens per character of it.
+- Decision 3: the core's ceiling of ADR-0054 section 5 keeps its size, 1,536 ASCII characters,
+  which is 615 tokens in this unit.
 - Why this deviates from the reference: measured on 229 steps of real sessions, a token is 2.37
   ASCII characters and 1.70 of other scripts, and thinking blocks stay in every later request at
   their full size. With four characters a token the kept tail weighed twice its budget, and a
