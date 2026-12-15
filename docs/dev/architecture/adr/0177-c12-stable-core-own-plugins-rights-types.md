@@ -3,6 +3,7 @@
 Status: accepted, partly built
 Date: 2026-12-08
 Affects: contract:C12
+Takes over: ADR-0154 (the last section).
 Not built: section 6 (`rights.archive_write`, `archive_put`), section 7's `paseka plugin tools`,
 section 10 (the consent screen and the tab "Rights"; the rights are printed by `paseka plugin
 install`), section 11 (`paseka plugin types` and the similarity warning), the 10-minute floor of
@@ -341,3 +342,24 @@ These were assumptions of the draft; they are accepted decisions now:
   that writes it; rejected.
 - **One package with a plugin role and a connector role**: allowed by the grammar but discouraged;
   the face rule keeps the roles apart.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0154: Plugin distribution: an archive per first-party plugin downloaded on enable, and later a plugin index for third-party authors
+
+- Section 1, decided and not built: first-party plugins stay in this repository under the common
+  release tag of ADR-0153, each published as an archive of its own beside the core's and
+  downloaded, checked and unpacked when the owner turns the plugin on, so that a new plugin does
+  not grow every install. Today one release archive holds them all, and an install puts all of them
+  in place, turned off.
+- Section 2, later: with the first third-party author comes a separate index repository in the
+  style of Homebrew or crates.io. It has one file per plugin: where its source is, its versions,
+  the C12 range, the checksum of its archive per platform and its signature. The code and the
+  builds stay in the authors' repositories; paseka neither hosts nor builds them, and they update
+  on their own schedule.
+- Section 3: two tiers, "checked by Paseka" and "community", the second installed with a warning.
+  The index refuses `*:443` in `rights.network` (section 4 above). A WASM sandbox for untrusted
+  plugins is a possible later step, not decided.
+- Section 4, the owner's own plugin, is decided by section 12 above.

@@ -1,6 +1,6 @@
 # ADR-0165: Weight in "Sport and movement": weigh-ins by hand and the standard data type `weigh_in`
 
-Status: accepted
+Status: accepted, archived: ADR-0167, "From ADR-0165"
 Date: 2026-12-04
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/api
 Amends: ADR-0160 (section 2, the table of standard data types)

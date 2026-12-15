@@ -1,6 +1,6 @@
 # ADR-0148: "Finances" phase 2: receipt photos and the assistant's own orders
 
-Status: accepted
+Status: accepted, archived: ADR-0144, "From ADR-0148"
 Date: 2026-12-01
 Affects: crates/plugin-finances, plugins/finances
 Relates to: ADR-0142 (the finances plugin, section 3 sources and section 8 phases), ADR-0144 (the

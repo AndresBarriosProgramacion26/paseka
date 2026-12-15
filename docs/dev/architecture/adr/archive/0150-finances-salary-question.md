@@ -1,6 +1,6 @@
 # ADR-0150: The salary question of "Finances" (ADR-0142 phase 3) and a monthly schedule in C12
 
-Status: accepted
+Status: accepted, archived: ADR-0144, "From ADR-0150"
 Date: 2026-12-01
 Affects: crates/plugin-finances, plugins/finances, contract:C12, crates/core, docs/dev/architecture/module-map.md
 Relates to: ADR-0142 (the finances plugin, section 3 «Salary», phase 3, the owner's answer 4),

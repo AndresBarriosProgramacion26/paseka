@@ -1,6 +1,6 @@
 # ADR-0134: feedback phase 1 in the engine and the channel: response time and the signals the engine sees
 
-Status: accepted
+Status: accepted, archived: ADR-0127, "From ADR-0134"
 Date: 2026-11-30
 Affects: crates/engine, crates/channels, crates/feedback
 Relates to: ADR-0127 (feedback, accepted; its sections 2 to 4), ADR-0131 (the crate `paseka-feedback`), ADR-0116 (the event journal)

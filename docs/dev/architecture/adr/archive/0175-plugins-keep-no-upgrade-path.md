@@ -1,6 +1,6 @@
 # ADR-0175: The plugins keep no path from before v0.1.0-alpha.9: no data import, no goal tone, no older store (C12 0.5.0)
 
-Status: accepted
+Status: accepted, archived: ADR-0173, "From ADR-0175"
 Date: 2026-12-06
 Affects: contract:C12, crates/core, crates/engine, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/plugin-nutrition, plugins/nutrition, crates/plugin-finances, plugins/finances
 Amends: ADR-0167 (section 5, `Writes.import`; section 8, the replays of a held type; section 10, the move of weight and the hold; section 12, the C12 version)

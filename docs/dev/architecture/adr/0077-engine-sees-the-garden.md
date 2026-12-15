@@ -6,6 +6,7 @@ Affects: crates/engine
 Amended by: ADR-0107 (the deadline of `pointers` is `garden.pointers_deadline_ms`, 750 ms in the engine when unset, instead of 150 ms).
 Amended by: ADR-0156 (section 2: an owner turn gets the text of facts from `search` in place of
 pointers), ADR-0143 (the goal lines share the turn's ephemeral context).
+Takes over: ADR-0107 (the last section).
 
 ## Context
 
@@ -123,3 +124,19 @@ corrections and that the night decides. The two tools follow `archive_read` in t
   cached prefix on the next request.
 - The deviations from ADR-0047 sections 3a and 3c are the re-read of the core file per turn and
   `as_of` beside C2's input; the rest is ADR-0047 section 3 as written.
+
+## Rules carried over from retired ADRs
+
+The sections named below are those of the retired record, so an old reference still finds its rule.
+
+### From ADR-0107: The deadline of an owner turn's garden `pointers` is `garden.pointers_deadline_ms`, default 400 ms (C9 0.18.0)
+
+- The engine reads `garden.pointers_deadline_ms`, an integer of milliseconds above 0; a value past
+  5000 is cut to 5000, the C7 deadline of every connect, read and write. The default is 750 ms: the
+  fixed 150 ms, then 400 ms, let most owner turns on a 3 vCPU host start without the garden's
+  answer, since the time grows with the length of the message.
+- The deadline bounds the whole call, connect to last byte, and each of its parts. A refused,
+  failed or late call starts the turn without the garden's lines, with one stderr line. Since
+  ADR-0156 the call is `search`, under the same key.
+- The garden's own latency targets are unchanged by it, and `goals::DEADLINE` (ADR-0143) stays a
+  bound of its own, 400 ms.

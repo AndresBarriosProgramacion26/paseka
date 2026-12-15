@@ -1,6 +1,6 @@
 # ADR-0141: The activity plugin "Sport and movement": the owner's own kinds and goals, devices as optional sources
 
-Status: accepted
+Status: accepted, archived: ADR-0147, "From ADR-0141"
 Date: 2026-12-01
 Affects: plugins/activity (new package), plugins/garmin (new package, its own record)
 Amended by: ADR-0152 (built-in "Steps" and "Running" filled by any source with no question, "Steps" also turned on by hand; every other kind stays the owner's; sections 2 and 4), ADR-0151 (the `garmin` record: Garmin's official Personal API with the owner's own key saved through /secret, not the owner's password through an unofficial client; open question 4), ADR-0143 (no goal reminder schedule of its own: `activity` declares `[goals]` with `activity_goals`, and the core's goal nudges blended into ordinary replies are the only reminders about a goal; section 5 and open question 5)

@@ -45,9 +45,25 @@ ADR-NNNN" there, which keeps the numbers of its old sections.
 | 0090 | The fuzz crate of the encoder engine and the garden's helper pipe | ADR-0087, "From ADR-0090" | `71cfaa33:0090-encoder-assurance-fuzz-crate.md` |
 | 0091 | Hardware profiles: four tiers, the profile manifest, the hardware probe, reference hosts and per-profile budgets | ADR-0087, "From ADR-0091" | `71cfaa33:0091-hardware-profiles.md` |
 | 0095 | `hive_resolve`: the author's decision on a disputed card over MCP | ADR-0071, "From ADR-0095" | `71cfaa33:0095-hive-mcp-resolve-disputes.md` |
+| 0098 | Engine proactive prune of old tool results | ADR-0025, "From ADR-0098" | `71cfaa33:0098-engine-proactive-tool-result-prune.md` |
 | 0105 | never used | never merged (pull request #269); ADR-0117 has the decision taken instead | none |
 | 0106 | Hive transitions (reserved) | never written: the number was reserved | `71cfaa33:0106-hive-transitions.md` |
+| 0107 | The deadline of an owner turn's garden `pointers` is `garden.pointers_deadline_ms`, default 400 ms (C9 0.18.0) | ADR-0077, "From ADR-0107" | `71cfaa33:0107-configurable-garden-pointers-deadline.md` |
+| 0110 | The window of a route without a setting is the default of the model qb pins to it | ADR-0025, "From ADR-0110" | `71cfaa33:0110-route-window-from-the-pinned-model.md` |
+| 0111 | `deploy/install.sh --system` installs the engine's system unit with its drop-in templates | ADR-0117, "From ADR-0111" | `71cfaa33:0111-system-engine-dropins-installed.md` |
+| 0112 | A pushed `v*` tag on `main` becomes a GitHub release built by the workflow `Release` | ADR-0153, "From ADR-0112" | `71cfaa33:0112-tag-release-workflow.md` |
+| 0115 | A nightly local restic backup of the account's paseka and qb state, by a user timer | ADR-0118, "From ADR-0115" | `71cfaa33:0115-local-restic-backup.md` |
+| 0120 | Releases carry keyless sigstore build provenance; releases published before it are signed after the fact | ADR-0153, "From ADR-0120" | `71cfaa33:0120-signed-releases.md` |
+| 0122 | the crate `paseka-backup` with its config decoder and `plan` | ADR-0118, "From ADR-0122" | `71cfaa33:0122-backup-crate-config-and-plan.md` |
+| 0123 | the spool and the database copies of `paseka-backup` | ADR-0118, "From ADR-0123" | `71cfaa33:0123-backup-spool-and-database-copies.md` |
+| 0124 | `snapshots`, `restore` and `restore-test` of `paseka-backup` | ADR-0118, "From ADR-0124" | `71cfaa33:0124-backup-restore-and-restore-test.md` |
 | 0132 | `paseka-tg` size: opt-level "z" for the package `paseka-channels` | ADR-0027, "From ADR-0132" | `71cfaa33:0132-channel-size-opt-level-z.md` |
+| 0136 | `paseka-toml-subset` reads floats and every TOML form for `paseka doctor`'s qb gateway config | ADR-0119, "From ADR-0136" | `71cfaa33:0136-toml-subset-floats-for-the-qb-gateway-config.md` |
+| 0149 | A running turn's journal home moves to a background child session | ADR-0140, "From ADR-0149" | `71cfaa33:0149-a-running-turn-moves-to-a-background-session.md` |
+| 0154 | Plugin distribution: an archive per first-party plugin downloaded on enable, and later a plugin index for third-party authors | ADR-0177, "From ADR-0154" | `71cfaa33:0154-plugin-distribution.md` |
 | 0164 | `paseka-tg` size: opt-level "z" for the package `rustls` | ADR-0027, "From ADR-0164" | `71cfaa33:0164-rustls-size-opt-level-z.md` |
+| 0166 | `paseka-civil` is the library crate of the TZif reader and the civil calendar | ADR-0072, "From ADR-0166" | `71cfaa33:0166-civil-library-crate-tzif-reader.md` |
+| 0168 | The engine's rough token estimate is calibrated on its own requests and charges thinking | ADR-0025, "From ADR-0168" | `71cfaa33:0168-engine-rough-token-estimate-calibrated-on-its-requests.md` |
 | 0169 | A `garden_miss` is settled in the owner inbox without an agent turn | ADR-0036, "From ADR-0169" | `71cfaa33:0169-garden-miss-takes-no-agent-turn.md` |
+| 0172 | No config keys or journal versions kept for older installs | ADR-0173, "From ADR-0172" | `71cfaa33:0172-no-config-keys-or-journal-versions-for-older-installs.md` |
 | 0174 | never used | no such record was ever merged | none |

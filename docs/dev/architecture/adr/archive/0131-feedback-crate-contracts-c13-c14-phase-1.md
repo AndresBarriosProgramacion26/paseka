@@ -1,6 +1,6 @@
 # ADR-0131: the crate `paseka-feedback`, contracts C13 feedback batch and C14 bug report, phase 1
 
-Status: accepted
+Status: accepted, archived: ADR-0127, "From ADR-0131"
 Date: 2026-11-30
 Affects: crates/feedback, bin:paseka-feedback, dep:paseka-contracts, dep:rusqlite, dep:serde_json, dep:sha2, dep:regex-lite, contract:C13, contract:C14, contract:C9, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md
 Relates to: ADR-0127 (feedback and anonymous statistics, accepted; this implements its phase 1 crate step), ADR-0116 (the event journal), ADR-0108 (one SQLite writer), ADR-0109 (build identity), ADR-0097 (`paseka-tg notify`)
