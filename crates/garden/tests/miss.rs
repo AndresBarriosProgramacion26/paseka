@@ -26,13 +26,14 @@ use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, SystemClock, Wake, Worker};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use support::{Fake, KEY, Scratch};
+use support::{Fake, Scratch};
 
 const NOW: i64 = 1_800_000_000;
 /// The worker's start, after every row a search writes at the server's real clock.
 fn base() -> i64 {
     SystemClock.now() + 10
 }
+const KEY: [u8; 32] = [0x5a; 32];
 const SCHEDULE: Schedule = Schedule {
     expire_interval: 60,
     recheck_interval: 3_600,

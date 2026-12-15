@@ -12,12 +12,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use paseka_garden::api::Garden;
+use paseka_garden::api::{ApiConfig, Garden};
 use paseka_garden::miss::{KEY_LEN, ProducerKey};
-use paseka_garden::serve::open;
-use paseka_garden::store::Store;
+use paseka_garden::model::TtlTable;
+use paseka_garden::rerank;
+use paseka_garden::second::Provider;
+use paseka_garden::serve::{Settings, open};
+use paseka_garden::store::{Store, starting_domains};
 use paseka_garden::wire::c7;
-use support::{Scratch, cand, settings};
+use paseka_garden::worker::Schedule;
+use support::{Scratch, cand};
 
 const AT: i64 = 1_700_000_000;
 
@@ -28,12 +32,21 @@ const HOLD: Duration = Duration::from_millis(200);
 /// connection holds instead of waiting for it.
 fn garden(path: &Path) -> Garden {
     let mut garden = open(
-        &settings(
-            path.to_owned(),
-            path.with_extension("sock"),
-            ProducerKey::from_bytes(&[7; KEY_LEN]).unwrap(),
-            path.with_extension("inbox"),
-        ),
+        &Settings {
+            store: path.to_owned(),
+            socket: path.with_extension("sock"),
+            producer_key: ProducerKey::from_bytes(&[7; KEY_LEN]).unwrap(),
+            inbox_socket: path.with_extension("inbox"),
+            domains: starting_domains().unwrap(),
+            ttl: TtlTable::default(),
+            api: ApiConfig::default(),
+            schedule: Schedule::default(),
+            second_level: Provider::None,
+            reranker: rerank::Choice::None,
+            embedder: None,
+            core: None,
+            owner: None,
+        },
         None,
     )
     .unwrap();

@@ -79,7 +79,7 @@ impl Scratch {
         self.0.join("garden.sqlite3")
     }
 
-    /// The producer key [`KEY`], written owner-only on first use.
+    /// A synthetic producer key, 32 bytes `0x5a`, written owner-only on first use.
     pub(crate) fn producer_key(&self) -> ProducerKey {
         let path = self.0.join("producer.key");
         if !path.exists() {
@@ -89,7 +89,7 @@ impl Scratch {
                 .mode(0o600)
                 .open(&path)
                 .unwrap()
-                .write_all(&KEY)
+                .write_all(&[0x5a; 32])
                 .unwrap();
         }
         ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
@@ -112,9 +112,6 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-
-/// The bytes of the synthetic producer key.
-pub(crate) const KEY: [u8; 32] = [0x5a; 32];
 
 /// The daemon's settings with every optional key of `paseka.toml` unset.
 pub(crate) fn settings(
