@@ -314,8 +314,8 @@ class Vendor(http.server.BaseHTTPRequestHandler):
 class BotApi(http.server.ThreadingHTTPServer):
     """The Telegram Bot API of the bot TOKEN: ``push`` queues a private message of the owner,
     which ``getUpdates`` hands out until an offset confirms it, holding a poll without one up to
-    POLL_HOLD seconds; ``sendMessage`` is recorded in ``sent``; a method it does not know is 404
-    and recorded in ``other``."""
+    POLL_HOLD seconds; ``sendMessage`` is recorded in ``sent`` and its receipt time in ``sent_at``;
+    a method it does not know is 404 and recorded in ``other``."""
 
     daemon_threads = True
 
@@ -326,6 +326,7 @@ class BotApi(http.server.ThreadingHTTPServer):
         self.confirmed = 0
         self.polls = 0
         self.sent: list[dict] = []
+        self.sent_at: list[float] = []
         self.other: list[str] = []
         self.ids = itertools.count(1001)
 
@@ -341,10 +342,15 @@ class BotApi(http.server.ThreadingHTTPServer):
     def answers(self, since: int) -> list[str]:
         """The texts the bot sent the owner after the first ``since`` messages it sent, the
         escapes of a MarkdownV2 text undone."""
+        return [text for _, text in self.timed_answers(since)]
+
+    def timed_answers(self, since: int) -> list[tuple[float, str]]:
+        """The receipt time and text of each message of :meth:`answers`."""
         with self.cond:
-            sent = [m for m in self.sent[since:] if str(m.get("chat_id")) == str(OWNER)]
-        return [re.sub(r"\\([\x01-\x7e])", r"\1", str(m.get("text")))
-                if m.get("parse_mode") == "MarkdownV2" else str(m.get("text")) for m in sent]
+            sent = [(at, m) for at, m in zip(self.sent_at[since:], self.sent[since:], strict=True)
+                    if str(m.get("chat_id")) == str(OWNER)]
+        return [(at, re.sub(r"\\([\x01-\x7e])", r"\1", str(m.get("text")))
+                 if m.get("parse_mode") == "MarkdownV2" else str(m.get("text"))) for at, m in sent]
 
 
 class BotHandler(http.server.BaseHTTPRequestHandler):
@@ -374,6 +380,7 @@ class BotHandler(http.server.BaseHTTPRequestHandler):
         elif method == "sendMessage":
             with api.cond:
                 api.sent.append(params)
+                api.sent_at.append(time.time())
                 number = len(api.sent)
             self.answer({"message_id": 5000 + number, "date": int(time.time()), "text": params.get("text"),
                          "chat": {"id": params.get("chat_id"), "type": "private"}})
