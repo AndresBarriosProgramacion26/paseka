@@ -86,7 +86,9 @@ the rest of the cycle; `ci/release_cycle.py` derives their version numbers (ADR-
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
 Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrades it in place
 with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its
-`EXPECTED_FAILURES`, never a removed check.
+`EXPECTED_FAILURES`, never a removed check. Before that it runs the release's engine, hive tools
+server, hive daemon, inbox and `paseka-tg` on fakes and fails when a detached owner turn's answer
+takes 10 s or more to reach the owner (`ci/answer_latency.py`, ADR-0140).
 Gitleaks scans the history of the commit under check, not the other branches.
 A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
 zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of

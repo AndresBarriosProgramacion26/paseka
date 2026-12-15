@@ -1498,8 +1498,16 @@ jobs:
       # Profile full as root installs restic and sqlite3 for the backup unless they are there.
       - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
+        id: release
         run: ci/release.sh "$RUNNER_TEMP/release"
+      # ADR-0140: the release's paseka-engine, paseka-hive-mcp, hive daemon, paseka-inbox and
+      # paseka-tg on a scratch root with a fake gateway and Bot API; fails when a detached owner
+      # turn's end takes 10 s or more to reach the owner as the secretary's answer.
+      - name: Answer latency of a detached turn
+        timeout-minutes: 5
+        run: python3 ci/answer_latency.py "$RUNNER_TEMP/release" "$(mktemp -d -p /var/tmp paseka-latency.XXXXXX)"
       - name: Upgrade of a v0.1.0-alpha.9 install in place
+        if: ${{ !cancelled() && steps.release.outcome == 'success' }}
         timeout-minutes: 15
         run: python3 ci/upgrade_run.py "$RUNNER_TEMP/upgrade-baseline" "$RUNNER_TEMP/release" "$(mktemp -d)"
       - name: Journal of the upgraded account
