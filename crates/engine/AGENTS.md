@@ -49,7 +49,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`paseka-stash`, `stash.dir`); `paseka-tg` writes it. Tests: `tests/stash.rs`.
 - Sort through `crate::sort`, not the slice sorts or a collected `BTreeSet` or JSON `Map`:
   each such call site links its own copy of the sort (ADR-0027).
-- TLS lives only in the `paseka-web` helper (ADR-0015, ADR-0021); `ring` reaches `paseka-engine`
+- TLS (aws-lc-rs, ADR-0185) lives only in the `paseka-web` helper (ADR-0015, ADR-0021); `ring` reaches `paseka-engine`
   only through `paseka-stash` for AES-256-GCM (ADR-0128): `ureq` is used only in
   `src/bin/paseka-web.rs`, and the helper's logic in `src/web*` compiles only with the `web`
   feature. `paseka-engine` never gets the feature. The helper's tests in `tests/web.rs` and the

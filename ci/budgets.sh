@@ -740,7 +740,7 @@ if selected paseka-plugins; then
   if file "$activity" | grep -q 'dynamically linked'; then echo "::error::paseka-plugin-activity is dynamically linked, expected static"; fail=1; fi
   activity_size=$size
 
-  # The garmin source plugin's program (ADR-0151) beside it: rustls with ring and the bundled roots
+  # The garmin source plugin's program (ADR-0151) beside it: rustls with aws-lc-rs (ADR-0185) and the bundled roots
   # add about 1 MiB to a plugin program's SQLite and JSON.
   garmin="$(dirname "$nutrition")/paseka-plugin-garmin"
   garmin_max_bytes="${PASEKA_PLUGIN_GARMIN_MAX_BINARY_BYTES:-3670016}"

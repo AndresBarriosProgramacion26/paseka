@@ -5,7 +5,8 @@ Date: 2026-11-17
 Affects: crates/channels, dep:ureq, dep:serde_json
 Amended by: ADR-0032 (the renderer's `TypingRefresh` is the one typing cooldown; `Sender` keeps none).
 Amended by: ADR-0183 (section 1: the TLS features and the explicit `ring` provider, as in
-ADR-0015), ADR-0166 (the time-zone reader, and section 4's size limit).
+ADR-0015), ADR-0166 (the time-zone reader, and section 4's size limit), ADR-0185 (the
+`aws-lc-rs` provider and the `paseka-tg` size limit).
 
 ## Context
 
@@ -26,7 +27,7 @@ each binary that takes it for its own ADR naming its crate, `dep:ureq` and its b
 
 | Crate | Features | Why |
 |---|---|---|
-| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | The ADR-0015 stack unchanged: blocking HTTP/1.1, rustls with `ring` and bundled `webpki-roots`. No `gzip`, `json` or `multipart`. |
+| `ureq` 3 | `default-features = false`, `rustls-no-provider`, `rustls-webpki-roots` | The ADR-0015 stack unchanged: blocking HTTP/1.1, rustls with `aws-lc-rs` (ADR-0185; `ring` before it) and bundled `webpki-roots`. No `gzip`, `json` or `multipart`. |
 | `serde_json` (workspace) | workspace features | JSON request bodies and the Bot API envelope; updates stay `serde_json::Value` for the ingress. |
 
 `webpki-roots` comes through `ureq` and `ring` through `rustls`, as in ADR-0015; the licences that
