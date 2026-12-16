@@ -438,7 +438,7 @@ fn dechunk(mut rest: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The TLS crypto provider: aws-lc-rs (ADR-0184), whose key exchange offers the hybrid
+/// The TLS crypto provider: aws-lc-rs (ADR-0185), whose key exchange offers the hybrid
 /// post-quantum X25519MLKEM768 first.
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -448,7 +448,7 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 mod tests {
     use super::*;
 
-    /// The program offers the hybrid post-quantum group first (ADR-0184); ring has none.
+    /// The program offers the hybrid post-quantum group first (ADR-0185); ring has none.
     #[test]
     fn the_tls_offers_x25519mlkem768_first() {
         let groups: Vec<_> = provider().kx_groups.iter().map(|g| g.name()).collect();

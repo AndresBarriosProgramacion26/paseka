@@ -525,7 +525,7 @@ impl Client {
     }
 }
 
-/// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0184), set explicitly so that no
+/// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0185), set explicitly so that no
 /// agent depends on ureq's own choice. Its key exchange offers the hybrid post-quantum
 /// X25519MLKEM768 first.
 pub(crate) fn tls() -> ureq::tls::TlsConfig {
@@ -572,7 +572,7 @@ fn shown_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tls_tests {
-    /// The agents offer the hybrid post-quantum group first (ADR-0184); ring has none.
+    /// The agents offer the hybrid post-quantum group first (ADR-0185); ring has none.
     #[test]
     fn the_agent_tls_offers_x25519mlkem768_first() {
         let config = super::tls();
