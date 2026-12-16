@@ -89,7 +89,7 @@ binary adds the row to `ci/budgets.sh` for the musl release build:
 
 | Measure | Limit | Environment variable |
 |---|---|---|
-| Static size | ≤ 2,764,800 B (675 pages of 4 KiB), statically linked | `ULEI_TG_MAX_BINARY_BYTES` |
+| Static size | ≤ 3,670,016 B (3.5 MiB) since ADR-0185 (aws-lc-rs); 2,764,800 B before, statically linked | `ULEI_TG_MAX_BINARY_BYTES` |
 | Idle RSS | ≤ 4,096 kB (4 MiB) | `ULEI_TG_MAX_RSS_KB` |
 | Idle wake-ups | 0 voluntary context switches over 10 s idle | `ULEI_TG_MAX_IDLE_WAKEUPS` |
 

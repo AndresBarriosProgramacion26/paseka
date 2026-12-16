@@ -48,9 +48,22 @@ Relates to: ADR-0015 (the TLS stack), ADR-0017 (`paseka-tg`), ADR-0137 (`paseka-
   releases is not needed.
 - Sizes, static musl x86_64 release builds measured by the `budgets` jobs of CI:
 
-SIZES_TBD
+| Binary | main 914c772c (ring) | aws-lc-rs (PR #853) | Growth | Budget before | Budget now |
+|---|---|---|---|---|---|
+| `paseka-tg` | 2,655,184 B | 3,626,192 B | +971,008 B | 2,764,800 B | 3,670,016 B |
+| `paseka-web` | 1,926,096 B | 2,700,496 B | +774,400 B | 2,097,152 B | 2,752,512 B |
+| `paseka-feedback-upload` | 1,696,688 B | 2,409,648 B | +712,960 B | 2,097,152 B | 2,490,368 B |
+| `paseka-plugin-garmin` | 2,507,440 B | 3,216,312 B | +708,872 B | 3,670,016 B | 3,670,016 B (unchanged) |
+
+  Margin: the measured size plus at least 32 KiB, rounded up to a whole 64 KiB. Idle `VmHWM` of
+  `paseka-tg` (2,472 kB) and the `web_extract` peak RSS of `paseka-web` (37,232 kB) stay well inside
+  their budgets, so no RSS row changes.
 
 - The budgets of these binaries in `ci/budgets.sh` rise to the measured size with the margin
   named in the table, by the owner's decision of 2026-12-15; ADR-0015, ADR-0017 and ADR-0137 keep
   their reasoning, the limits are this record's.
-- Build time: CI_TBD
+- Build time: aws-lc's C and assembly compile once per clean target directory. In CI, job by job
+  (main run 49653480087 with ring, PR #853 run 49678208687 with aws-lc-rs): `budgets-1` 369 s to
+  416 s, `budgets-2` 345 s to 340 s, `release` 534 s to 365 s, `test` 255 s to 250 s, `clippy` 67 s
+  to 82 s, `msrv` 49 s to 74 s, native `aarch64` 67 s to 64 s. The difference is within the run-to-run
+  spread of the cached jobs; no job got a new timeout.

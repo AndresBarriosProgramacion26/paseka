@@ -126,7 +126,7 @@ Budget row of `ulei-web`, added to `ci/budgets.sh` by the implementing change:
 
 | Measure | Limit | Environment variable |
 |---|---|---|
-| Static size | ≤ 2,097,152 B (2 MiB), statically linked; raised by ADR-0185 for aws-lc-rs | `ULEI_WEB_MAX_BINARY_BYTES` |
+| Static size | ≤ 2,752,512 B since ADR-0185 (aws-lc-rs); 2,097,152 B (2 MiB) before, statically linked | `ULEI_WEB_MAX_BINARY_BYTES` |
 | Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 81,920 kB | `ULEI_WEB_MAX_RSS_KB` |
 
 The helper has no idle state: it exists only during a call.
